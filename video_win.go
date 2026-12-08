@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,10 +20,10 @@ import (
 var videoExtractorSource []byte
 
 const (
-	videoVisual = "visual"
+	videoVisual  = "visual"
 	videoOverlay = "overlay"
-	videoHybrid = "hybrid"
-	videoAudio  = "audio"
+	videoHybrid  = "hybrid"
+	videoAudio   = "audio"
 )
 
 func normalizeVideoMode(v string) string {
@@ -118,6 +119,10 @@ func setupVideoEngine() {
 }
 
 func setVideoMode(mode string) {
+	if app.lyreBusy {
+		status("Finish the current conversion before changing video mode.")
+		return
+	}
 	mode = normalizeVideoMode(mode)
 	if app.videoMode == mode {
 		return
@@ -128,7 +133,7 @@ func setVideoMode(mode string) {
 	status("Video mode: " + strings.ToUpper(mode) + ". Select an MP4 and PREPARE PREVIEW. LYRE KEYS mode reads 21 glowing keys.")
 }
 
-func prepareVideoLyre(path string, skipMs int64, speed float64, quality string, mode string) (lyreScore, error) {
+func prepareVideoLyre(path string, skipMs int64, speed float64, quality string, mode string, focus string) (lyreScore, error) {
 	mode = normalizeVideoMode(mode)
 	py := videoPython()
 	if py == "" {
@@ -145,7 +150,7 @@ func prepareVideoLyre(path string, skipMs int64, speed float64, quality string, 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	args := []string{scriptPath, "--input", path, "--outdir", work, "--mode", mode, "--start-ms", fmt.Sprint(skipMs)}
+	args := []string{scriptPath, "--interactive", "--input", path, "--outdir", work, "--mode", mode, "--start-ms", fmt.Sprint(skipMs)}
 	cmd := exec.CommandContext(ctx, py, args...)
 	cmd.Dir = work
 	cmd.Env = append(cmd.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1", "NO_COLOR=1")
@@ -160,12 +165,29 @@ func prepareVideoLyre(path string, skipMs int64, speed float64, quality string, 
 		}
 		return lyreScore{}, fmt.Errorf("Video recognition failed: %s", report)
 	}
+	var report struct {
+		Source string
+		Mode   string
+	}
+	raw, readErr := os.ReadFile(filepath.Join(work, "video_report.json"))
+	if readErr != nil {
+		return lyreScore{}, readErr
+	}
+	if err = json.Unmarshal(raw, &report); err != nil {
+		return lyreScore{}, err
+	}
+	if report.Mode == "audio" {
+		mode = videoAudio
+	}
 	var notes []pianoEvent
 	if mode != videoAudio {
 		notes, err = parseMIDIFile(filepath.Join(work, "visual.mid"))
 		if err != nil {
 			return lyreScore{}, fmt.Errorf("could not read visual MIDI: %w", err)
 		}
+	}
+	if report.Source == "genshin-21-key-overlay" && mode != videoHybrid {
+		return copyOverlay(notes, skipMs, speed, quality)
 	}
 	if mode == videoAudio || mode == videoHybrid {
 		engine := findAudioEngine()
@@ -180,7 +202,11 @@ func prepareVideoLyre(path string, skipMs int64, speed float64, quality string, 
 		if err := os.MkdirAll(audioOut, 0700); err != nil {
 			return lyreScore{}, err
 		}
-		audioCmd := exec.CommandContext(ctx, engine, audioOut, wavPath)
+		input, e := focusAudio(ctx, wavPath, work, focus)
+		if e != nil {
+			return lyreScore{}, e
+		}
+		audioCmd := exec.CommandContext(ctx, engine, audioOut, input)
 		audioCmd.Dir = work
 		audioCmd.Env = append(audioCmd.Environ(), "PYTHONIOENCODING=utf-8", "PYTHONUTF8=1", "TF_CPP_MIN_LOG_LEVEL=2", "NO_COLOR=1")
 		audioLog, e := audioCmd.CombinedOutput()

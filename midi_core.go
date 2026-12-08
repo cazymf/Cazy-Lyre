@@ -12,6 +12,7 @@ import (
 )
 
 type pianoEvent struct {
+	Track    int
 	Tick     uint64
 	Pitch    int
 	Velocity int
@@ -27,8 +28,9 @@ type lyreEvent struct {
 	Keys string
 }
 type lyreScore struct {
-	AgentSpentUSD float64 // estimated Sol API usage for this Agent Pro arrangement
-	AgentCalls int // successful Agent Pro calls
+	ExactKeys            bool
+	AgentSpentUSD        float64      // estimated Sol API usage for this Agent Pro arrangement
+	AgentCalls           int          // successful Agent Pro calls
 	CreativeKeptSections int          // AI sections retained from the original score
 	CreativeChordRepairs int          // malformed AI chords repaired from original notes
 	SourcePiano          []pianoEvent // original MIDI events, not exposed in exported AHK
@@ -184,7 +186,7 @@ func parseMIDI(data []byte) ([]pianoEvent, error) {
 				}
 			}
 			if high == 0x90 && b > 0 && channel != 9 {
-				noteEvents = append(noteEvents, pianoEvent{Tick: tick, Pitch: int(a), Velocity: int(b), Channel: channel})
+				noteEvents = append(noteEvents, pianoEvent{Track: tr + 1, Tick: tick, Pitch: int(a), Velocity: int(b), Channel: channel})
 				if len(noteEvents) > 150000 {
 					return nil, errors.New("too many MIDI note events")
 				}
@@ -356,7 +358,14 @@ func createLyreScoreQuality(notes []pianoEvent, skipMs int64, speed float64, qua
 		return lyreScore{}, errors.New("all notes were skipped; reduce the start offset")
 	}
 	sort.SliceStable(picked, func(i, j int) bool { return picked[i].Ms < picked[j].Ms })
+	sourceCount := len(picked)
+	if quality == qualityClean {
+		picked = selectMelody(picked)
+	}
 	shift := pickShift(picked)
+	if quality == qualityClean {
+		fitMelodyPhrases(picked, shift)
+	}
 	groupMs := int64(18)
 	dupMs := int64(32)
 	minVel := 0
@@ -368,10 +377,10 @@ func createLyreScoreQuality(notes []pianoEvent, skipMs int64, speed float64, qua
 		maxChord = 4
 	}
 	if quality == qualityClean {
-		groupMs = 27
-		dupMs = 60
-		minVel = 16
-		maxChord = 2
+		// selectMelody already resolved simultaneous attacks.
+		groupMs = 0
+		dupMs = 32
+		maxChord = 1
 	}
 	// Extremely close repeats from parallel MIDI tracks and transcription
 	// noise are collapsed. Human-played repeated notes remain intact.
@@ -462,14 +471,18 @@ func createLyreScoreQuality(notes []pianoEvent, skipMs int64, speed float64, qua
 			chords++
 		}
 	}
-	return lyreScore{Quality: quality, Notes: len(picked), Chords: chords, Events: groups, DurationMs: groups[len(groups)-1].Ms, SourceStartMs: skipMs, SemitoneShift: shift, PlaybackSpeed: speed, SourcePiano: append([]pianoEvent(nil), notes...)}, nil
+	return lyreScore{Quality: quality, Notes: sourceCount, Chords: chords, Events: groups, DurationMs: groups[len(groups)-1].Ms, SourceStartMs: skipMs, SemitoneShift: shift, PlaybackSpeed: speed, SourcePiano: append([]pianoEvent(nil), notes...)}, nil
 }
 
 func generateLyreAHK(title string, score lyreScore) string {
 	var b bytes.Buffer
-	b.WriteString("#Requires AutoHotkey v2.0\r\n#SingleInstance Force\r\n; Cazy Lyre v3.4 - generated lyre arrangement. Escape is never mapped.\r\n")
+	b.WriteString("#Requires AutoHotkey v2.0\r\n#SingleInstance Force\r\n; Cazy Lyre - generated lyre arrangement. Escape is never mapped.\r\n")
 	b.WriteString("; " + strings.ReplaceAll(strings.ReplaceAll(title, "\n", " "), "\r", " ") + "\r\n")
-	b.WriteString(fmt.Sprintf("; Quality: %s | Events: %d | Transpose: %+d | Duration: %.1f sec\r\n", qualityDisplay(score.Quality), len(score.Events), score.SemitoneShift, float64(score.DurationMs)/1000))
+	description := qualityDisplay(score.Quality)
+	if score.ExactKeys {
+		description = "Copy visible lyre keys"
+	}
+	b.WriteString(fmt.Sprintf("; Quality: %s | Events: %d | Transpose: %+d | Duration: %.1f sec\r\n", description, len(score.Events), score.SemitoneShift, float64(score.DurationMs)/1000))
 	b.WriteString(fmt.Sprintf("; Original song start position: %s (%d seconds). Earlier notes omitted.\r\n", formatLyreStartTime(score.SourceStartMs), score.SourceStartMs/1000))
 	b.WriteString("SendMode(\"Event\")\r\nSetKeyDelay(0, 0)\r\nPersistent()\r\n")
 	b.WriteString("playing := false\r\nnextNote := 1\r\nplayStarted := 0\r\nheld := Map()\r\n")

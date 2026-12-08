@@ -120,6 +120,13 @@ func chooseLyreFile() {
 	if path == "" {
 		return
 	}
+	if app.lyreBusy {
+		status("Wait for the current conversion to finish.")
+		return
+	}
+	stopLyrePreview()
+	selectedTrack = 0
+	audioFocus = "mix"
 	app.lyreSelectedPath = path
 	clearLyrePrepared()
 	setText(app.lyreSong, displayName(path))
@@ -167,7 +174,7 @@ func lyreConvertSelected() {
 	}
 	arrangeMode := normalizeLyreArrangeMode(app.lyreArrangeMode)
 	key := ""
-	if arrangeMode == lyreArrangeCreative || arrangeMode == lyreArrangeAgent {
+	if (arrangeMode == lyreArrangeCreative || arrangeMode == lyreArrangeAgent) && !(isVideoPath(path) && (app.videoMode == videoOverlay || app.videoMode == videoVisual)) {
 		key, err = loadEncryptedKey()
 		if err != nil {
 			status("AI Conversion needs your connected OpenAI API key. Open AI Studio to connect it: " + err.Error())
@@ -185,14 +192,20 @@ func lyreConvertSelected() {
 	uiHWND := app.hwnd
 	quality := app.lyreQuality // snapshot GUI state before starting worker
 	videoMode := app.videoMode
+	track, focus := selectedTrack, audioFocus
 	model := app.aiModel
 	agentBudget := normalizeAgentBudget(app.agentBudgetCents)
 	clearLyrePrepared()
 	go func() {
-		score, e := prepareLyreWithVideo(path, skipMs, speed, quality, videoMode)
+		score, e := prepareLyreWithVideo(path, skipMs, speed, quality, videoMode, track, focus)
 		finalTitle := title
-		if e == nil && (arrangeMode == lyreArrangeCreative || arrangeMode == lyreArrangeAgent) {
-			if len(score.Events) < 4 {
+		if e == nil && !score.ExactKeys && (arrangeMode == lyreArrangeCreative || arrangeMode == lyreArrangeAgent) {
+			if key == "" {
+				key, e = loadEncryptedKey()
+			}
+			if e != nil {
+				e = fmt.Errorf("AI arrangement requires a connected API key: %w", e)
+			} else if len(score.Events) < 4 {
 				e = errors.New("the transcription contains too few notes for AI Arrangement")
 			} else {
 				initialEvents := len(score.Events)
@@ -222,14 +235,14 @@ func lyreConvertSelected() {
 		pPostMessageW.Call(uiHWND, WM_APP+3, 0, 0)
 	}()
 }
-func prepareLyreWithVideo(path string, skipMs int64, speed float64, quality string, videoMode string) (lyreScore, error) {
+func prepareLyreWithVideo(path string, skipMs int64, speed float64, quality string, videoMode string, track int, focus string) (lyreScore, error) {
 	if isVideoPath(path) {
-		return prepareVideoLyre(path, skipMs, speed, quality, videoMode)
+		return prepareVideoLyre(path, skipMs, speed, quality, videoMode, focus)
 	}
-	return prepareLyre(path, skipMs, speed, quality)
+	return prepareLyre(path, skipMs, speed, quality, track, focus)
 }
 
-func prepareLyre(path string, skipMs int64, speed float64, quality string) (lyreScore, error) {
+func prepareLyre(path string, skipMs int64, speed float64, quality string, track int, focus string) (lyreScore, error) {
 	midiPath := path
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext != ".mid" && ext != ".midi" {
@@ -244,7 +257,11 @@ func prepareLyre(path string, skipMs int64, speed float64, quality string) (lyre
 		defer os.RemoveAll(outdir)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, engine, outdir, path)
+		input, e := focusAudio(ctx, path, outdir, focus)
+		if e != nil {
+			return lyreScore{}, e
+		}
+		cmd := exec.CommandContext(ctx, engine, outdir, input)
 		cmd.Dir = outdir
 		// Basic Pitch prints Unicode progress glyphs. On Windows a GUI-launched
 		// Python process can default redirected stdout to the cp1252 ANSI page,
@@ -293,6 +310,9 @@ func prepareLyre(path string, skipMs int64, speed float64, quality string) (lyre
 	notes, err := parseMIDIFile(midiPath)
 	if err != nil {
 		return lyreScore{}, err
+	}
+	if track > 0 {
+		notes = trackNotes(notes, track)
 	}
 	score, err := createLyreScoreQuality(notes, skipMs, speed, quality)
 	if err != nil {
@@ -436,7 +456,8 @@ func paintLyre(hdc uintptr, w, h int) {
 	if app.lyreSelectedPath != "" {
 		hint = app.lyreSelectedPath
 	}
-	textDraw(hdc, byteshort(hint, 110), 304, 380, w-351, 23, palette.muted, app.subFont, DT_LEFT)
+	button(hdc, "source-options", "SOURCE OPTIONS", w-249, 381, 202, 25, 0)
+	textDraw(hdc, byteshort(hint, 70), 304, 380, w-565, 23, palette.muted, app.subFont, DT_LEFT)
 
 	rounded(hdc, 283, 417, w-315, 79, palette.panel, palette.border, 16)
 	textDraw(hdc, "STEP 2  ·  LYRE QUALITY + ARRANGEMENT MODE", 302, 420, w-355, 21, palette.accent2, app.microFont, DT_LEFT)

@@ -20,6 +20,7 @@ var timeline struct {
 	Duration, Cursor, Start, End int64
 	CutIn, CutOut                int64
 	HaveCutIn, HaveCutOut        bool
+	History                      [][]lyreTimeCut
 	Cuts                         []lyreTimeCut
 }
 
@@ -57,6 +58,7 @@ func openTimelineLab() {
 	timeline.End = duration
 	timeline.Cursor = 0
 	timeline.Cuts = nil
+	timeline.History = nil
 	timeline.HaveCutIn = false
 	timeline.HaveCutOut = false
 	switchPage("timeline")
@@ -122,6 +124,7 @@ func timelineSetStart() {
 		return
 	}
 	timeline.Start = timeline.Cursor
+	timeline.History = nil
 	timeline.Cuts = timelineCutsInRange(timeline.Start, timeline.End)
 	redraw()
 }
@@ -131,6 +134,7 @@ func timelineSetEnd() {
 		return
 	}
 	timeline.End = timeline.Cursor
+	timeline.History = nil
 	timeline.Cuts = timelineCutsInRange(timeline.Start, timeline.End)
 	redraw()
 }
@@ -175,20 +179,24 @@ func timelineAddCut() {
 		status("Too many cuts; max 200 merged cut regions.")
 		return
 	}
+	timeline.History = append(timeline.History, timeline.Cuts)
 	timeline.Cuts = merged
 	timeline.HaveCutIn, timeline.HaveCutOut = false, false
 	status(fmt.Sprintf("Cut added. %d region(s) will be removed when you save.", len(merged)))
 }
 func timelineUndoCut() {
-	if len(timeline.Cuts) == 0 {
+	n := len(timeline.History)
+	if n == 0 {
 		return
 	}
-	timeline.Cuts = timeline.Cuts[:len(timeline.Cuts)-1]
+	timeline.Cuts = timeline.History[n-1]
+	timeline.History = timeline.History[:n-1]
 	redraw()
 }
 func timelineReset() {
 	timeline.Start, timeline.End, timeline.Cursor = 0, timeline.Duration, 0
 	timeline.Cuts = nil
+	timeline.History = nil
 	timeline.HaveCutIn, timeline.HaveCutOut = false, false
 	redraw()
 }
@@ -275,6 +283,7 @@ func clickTimelineAction(id string) bool {
 		timelineUndoCut()
 	case "tl-clear":
 		timeline.Cuts = nil
+		timeline.History = nil
 		timeline.HaveCutIn, timeline.HaveCutOut = false, false
 		redraw()
 	case "tl-reset":

@@ -198,7 +198,6 @@ def collect_lyre_overlay_notes(video_path,start_ms=0,max_seconds=0,force=False):
     notes=[]
     active=set()
     last_ms={}
-    last_on={}
     visited=0
     index=0
     # Avoid treating a one-frame bright flash as a musical press.
@@ -222,11 +221,10 @@ def collect_lyre_overlay_notes(video_path,start_ms=0,max_seconds=0,force=False):
         pressed=lyre_overlay_pressed(frame,calibration)
         now=set(pressed)
         for pitch in now:
-            if pitch not in active and tms-last_on.get(pitch,-1e9)>=65:
-                onset=max(0,int(round(tms-10)))
+            if pitch not in active:
+                onset=max(0,int(round(tms)))
                 if onset>=start_ms-50:
                     notes.append((onset,pitch))
-                    last_on[pitch]=tms
             last_ms[pitch]=tms
         for pitch in list(active):
             if pitch not in now and tms-last_ms.get(pitch,-1e9)>=max(30,1000/fps*1.25):
@@ -262,6 +260,11 @@ def keyboard_top(img):
         if white_below > .36 and gap > .17 and (best is None or score > best[0]):
             best = (score, y)
     if best is None:
+        # Dark piano skins often mark the strike line with a thin full-width glow.
+        lo,hi=int(.46*h),int(.9*h)
+        line=lo+int(np.argmax(density[lo:hi]))
+        if density[line]>.65 and np.median(hsv[line+10:line+25,:,2])<105:
+            return line
         return None
     return best[1]
 
@@ -272,7 +275,8 @@ def dark_segments(img, y):
     # Blur across 3 rows to avoid a small amount of video interference.
     strip = cv2.cvtColor(img[max(0,y-2):min(h,y+3)], cv2.COLOR_BGR2GRAY)
     med = np.median(strip, axis=0)
-    dark = (med < 82)
+    threshold = 82 if np.median(med)>82 else (np.percentile(med,15)+np.percentile(med,80))/2
+    dark = (med < threshold)
     # Convert dark horizontal runs to candidate black-key x positions.
     runs = []
     start = None
@@ -295,6 +299,15 @@ def locate_c4(img, top):
     repeating signature rather than guessing equal chromatic spacing.
     """
     h,w=img.shape[:2]
+    # For a full 88-key view, verify white-key divisions across the entire
+    # keyboard before using the known A0-to-C8 layout and middle-C index.
+    strip=cv2.cvtColor(img[int(.95*h):int(.98*h)],cv2.COLOR_BGR2GRAY)
+    row=np.median(strip,axis=0)
+    step=w/52
+    boundaries=np.rint(np.arange(1,52)*step).astype(int)
+    dips=np.min(np.array([row[boundaries+d] for d in (-2,-1,0,1)]),axis=0)
+    if np.mean((row[boundaries-4]-dips>5)&(row[boundaries+4]-dips>5))>.80:
+        return 23.5*step,step,36
     for rel in [.30,.18,.48,.09]:
         y=round(top+(h-top)*rel)
         pairs=dark_segments(img,y)
@@ -376,12 +389,13 @@ def collect_notes(video_path,start_ms=0, target_fps=30, calibration=None, max_se
         merit=center_bias + max(0, 27-black_count)*.04
         if chosen is None or merit<chosen[4]:
             chosen=(top,cal,black_count,frame.shape[:2],merit)
+    if calibration is not None:
+        top,c4,step,size=calibration
+        chosen=(top,(c4,step,0),0,size,0)
     if chosen is None:
         cap.release()
         raise RuntimeError('No calibrated Synthesia piano keyboard found. Visual mode needs a stable on-screen piano and colored falling notes; choose Audio mode for ordinary videos.')
     top,(c4,step,n_black),_,size,_=chosen
-    if calibration is not None:
-        c4=calibration
     h,w=size
     keys=key_positions(c4,step,w)
     # For every pressed note, use the exact physical x of its column.
@@ -389,6 +403,21 @@ def collect_notes(video_path,start_ms=0, target_fps=30, calibration=None, max_se
     for x,p in keys:
         if 0<=x<w and 24<=p<=108:
             xcols.append((round(x),p))
+    reference=video_frame(cap,sample_times[0] if sample_times else 0)
+    dark_skin=reference is not None and np.median(reference[int(.94*h):int(.97*h)])<90
+    key_x=np.array([x for x,p in xcols],dtype=int)
+    key_p=np.array([p for x,p in xcols],dtype=int)
+    key_y=np.array([int(top+(h-top)*(.45 if p%12 in (1,3,6,8,10) else .86)) for p in key_p])
+    def key_values(frame):
+        return np.median([frame[key_y,key_x+dx].max(axis=1) for dx in (-1,0,1)],axis=0)
+    key_x=np.clip(key_x,1,w-2)
+    if dark_skin:
+        samples=[key_values(reference)]
+        for t in sample_times[1:]:
+            im=video_frame(cap,t)
+            if im is not None:
+                samples.append(key_values(im))
+        baseline=np.min(samples,axis=0)
     # Scan a few pixels above the top of the keyboard where falling bars land.
     y1=max(3,top-max(5,round(h*.018)))
     y2=max(y1+3,top-max(1,round(h*.004)))
@@ -447,6 +476,10 @@ def collect_notes(video_path,start_ms=0, target_fps=30, calibration=None, max_se
             # Bars that span entire scene tend to be much wider than keys.
             if p not in detected or distance<detected[p]:
                 detected[p]=distance
+        if dark_skin:
+            values=key_values(frame)
+            baseline=np.minimum(baseline+.08,values)
+            detected={int(p):0 for p in key_p[(values-baseline>65)&(values>100)]}
         # Rising edges trigger note-on; two missed sampled frames release
         # the note. Repeated notes still work after a short visible gap.
         for p in detected:
@@ -523,6 +556,58 @@ def extract_audio(video_path,output_wav):
         raise RuntimeError('Cannot extract audio from this MP4: '+e.stderr.decode('utf-8','replace')[-400:])
 
 
+def recover_keyboard(path,start_ms,reason):
+    import tkinter as tk
+    import base64
+    cap=cv2.VideoCapture(path)
+    try:
+        duration=cap.get(cv2.CAP_PROP_FRAME_COUNT)/max(1,cap.get(cv2.CAP_PROP_FPS))
+        t=min(max(0,duration-.2),start_ms/1000+2)
+        frame=video_frame(cap,t)
+    finally:
+        cap.release()
+    if frame is None:
+        raise RuntimeError(reason)
+    root=tk.Tk()
+    root.title("Recover video detection")
+    result=[]
+    info=tk.StringVar(value="Click the top edge of middle C on the falling-note keyboard, then the center of the next white key (D).")
+    tk.Label(root,text=reason,wraplength=840).pack()
+    tk.Label(root,textvariable=info).pack()
+    image=tk.PhotoImage(data=base64.b64encode(cv2.imencode(".png",frame)[1]).decode("ascii"))
+    canvas=tk.Canvas(root,width=image.width(),height=image.height(),highlightthickness=0)
+    canvas.pack()
+    canvas.create_image(0,0,anchor="nw",image=image)
+    clicks=[]
+    def click(event):
+        if not clicks:
+            if not 8<=event.y<image.height()-12:
+                info.set("Click the top edge of the keyboard within the frame.")
+                return
+            clicks.append((event.x,event.y))
+            canvas.create_line(event.x,0,event.x,image.height(),fill="cyan",tags="mark")
+            return
+        x,y=clicks[0]
+        step=event.x-x
+        if not 4<=step<=image.width()/5 or y<8:
+            clicks.clear()
+            canvas.delete("mark")
+            info.set("Please mark middle C again, then the neighboring D to its right.")
+            return
+        result.append((y,x,step,frame.shape[:2]))
+        root.destroy()
+    def soundtrack():
+        result.append("audio")
+        root.destroy()
+    canvas.bind("<Button-1>",click)
+    tk.Button(root,text="Use soundtrack instead",command=soundtrack).pack(side="left")
+    tk.Button(root,text="Cancel",command=root.destroy).pack(side="right")
+    root.mainloop()
+    if not result:
+        raise RuntimeError("Video conversion cancelled.")
+    return result[0]
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--input',required=True)
@@ -530,18 +615,35 @@ def main():
     parser.add_argument('--mode',choices=('visual','overlay','audio','hybrid'),default='visual')
     parser.add_argument('--start-ms',type=int,default=0)
     parser.add_argument('--max-seconds',type=float,default=0,help='testing only')
+    parser.add_argument('--interactive',action='store_true')
     args=parser.parse_args()
     os.makedirs(args.outdir,exist_ok=True)
     details={'mode':args.mode}
     if args.mode in ('visual','hybrid','overlay'):
-        overlay=collect_lyre_overlay_notes(args.input,max(0,args.start_ms),max_seconds=args.max_seconds,force=args.mode=='overlay')
-        if overlay is not None:
-            notes,stats=overlay
-        else:
-            notes,stats=collect_notes(args.input,max(0,args.start_ms),max_seconds=args.max_seconds)
-        midi=os.path.join(args.outdir,'visual.mid')
-        write_midi(notes,midi)
-        details.update(stats)
+        try:
+            overlay=collect_lyre_overlay_notes(args.input,max(0,args.start_ms),max_seconds=args.max_seconds,force=args.mode=='overlay')
+            if overlay is not None:
+                notes,stats=overlay
+            else:
+                notes,stats=collect_notes(args.input,max(0,args.start_ms),max_seconds=args.max_seconds)
+        except RuntimeError as error:
+            if not args.interactive:
+                raise
+            reason=str(error)
+            while True:
+                choice=recover_keyboard(args.input,args.start_ms,reason)
+                if choice=="audio":
+                    args.mode="audio"
+                    details["mode"]="audio"
+                    break
+                try:
+                    notes,stats=collect_notes(args.input,args.start_ms,calibration=choice,max_seconds=args.max_seconds)
+                    break
+                except RuntimeError as retry_error:
+                    reason=str(retry_error)
+        if args.mode!="audio":
+            write_midi(notes,os.path.join(args.outdir,'visual.mid'))
+            details.update(stats)
     if args.mode in ('audio','hybrid'):
         wav=os.path.join(args.outdir,'audio.wav')
         extract_audio(args.input,wav)

@@ -355,16 +355,50 @@ func appDataPath() string {
 	}
 	return filepath.Join(d, "MacroDeck Pro", "library.json")
 }
+
+var libraryHealth = make(chan map[string]bool, 1)
+var missingLibraryFiles map[string]bool
+var nextHealthCheck time.Time
+var checkingLibrary bool
+
+func checkLibraryFiles(hwnd uintptr) {
+	items := append([]macro(nil), app.items...)
+	checkingLibrary = true
+	go func() {
+		missing := map[string]bool{}
+		for _, m := range items {
+			if _, err := os.Stat(m.Path); os.IsNotExist(err) {
+				missing[m.Path] = true
+			}
+		}
+		libraryHealth <- missing
+		pPostMessageW.Call(hwnd, WM_APP+9, 0, 0)
+	}()
+}
+
+var librarySaveError bool
+
+func configSnapshot() config {
+	return config{Version: 7, Interpreter: app.interpreter, Mode: app.mode, AIModel: app.aiModel, LyreQuality: app.lyreQuality, LyreArrangeMode: app.lyreArrangeMode, AgentBudgetCents: normalizeAgentBudget(app.agentBudgetCents), VideoMode: app.videoMode, AIEditMode: app.aiEditMode, Macros: app.items}
+}
 func save() {
 	dir := filepath.Dir(app.cfgPath)
-	_ = os.MkdirAll(dir, 0755)
-	data, err := json.MarshalIndent(config{Version: 7, Interpreter: app.interpreter, Mode: app.mode, AIModel: app.aiModel, LyreQuality: app.lyreQuality, LyreArrangeMode: app.lyreArrangeMode, AgentBudgetCents: normalizeAgentBudget(app.agentBudgetCents), VideoMode: app.videoMode, AIEditMode: app.aiEditMode, Macros: app.items}, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := app.cfgPath + ".tmp"
-	if os.WriteFile(tmp, data, 0644) == nil {
-		_ = os.Rename(tmp, app.cfgPath)
+	for {
+		data, err := json.MarshalIndent(configSnapshot(), "", "  ")
+		if err == nil {
+			err = os.MkdirAll(dir, 0755)
+		}
+		if err == nil {
+			err = writeLibrary(app.cfgPath, data)
+		}
+		librarySaveError = err != nil
+		if err == nil {
+			return
+		}
+		choice, _, _ := pMessageBoxW.Call(app.hwnd, uintptr(unsafe.Pointer(utf("Your library changes are only in memory.\n"+err.Error()))), uintptr(unsafe.Pointer(utf("Could not save library"))), 5|MB_ICONERROR)
+		if choice != 4 {
+			return
+		}
 	}
 }
 func load() {
@@ -565,7 +599,7 @@ func runSelected() {
 	}
 	m := app.items[idx]
 	if st, err := os.Stat(m.Path); err != nil || st.IsDir() {
-		status("File missing. Re-import it from its new location.")
+		relinkSelected()
 		return
 	}
 	var cmd *exec.Cmd
@@ -926,7 +960,7 @@ func paint(hwnd uintptr) {
 	textDraw(hdc, "ADMIN SESSION ACTIVE", 55, h-132, 162, 27, palette.white, app.microFont, DT_LEFT)
 	textDraw(hdc, "Elevated macro launcher", 34, h-97, 181, 20, palette.muted, app.subFont, DT_LEFT)
 	textDraw(hdc, "ESC stays untouched", 34, h-75, 181, 20, palette.green, app.subFont, DT_LEFT)
-	textDraw(hdc, "v3.11.0   ·   ADMIN MODE", 22, h-28, 210, 15, palette.subtle, app.microFont, DT_LEFT)
+	textDraw(hdc, "v3.12.0   ·   ADMIN MODE", 22, h-28, 210, 15, palette.subtle, app.microFont, DT_LEFT)
 	// Header
 	textDraw(hdc, "CONTROL CENTER", 284, 29, 450, 25, palette.accent2, app.microFont, DT_LEFT)
 	title := "Your macros, organized."
@@ -1069,6 +1103,9 @@ func paint(hwnd uintptr) {
 			if name == "" {
 				name = displayName(m.Path)
 			}
+			if missingLibraryFiles[m.Path] {
+				name = "[Missing] " + name
+			}
 			textDraw(hdc, name, x+63, y+5, rw-244, 28, palette.white, app.itemFont, DT_LEFT)
 			textDraw(hdc, m.Path, x+63, y+31, rw-244, 19, palette.subtle, app.microFont, DT_LEFT)
 			if isRunning(m.Path) {
@@ -1102,13 +1139,22 @@ func paint(hwnd uintptr) {
 		}
 		// Actions footer
 		button(hdc, "rename", "RENAME", 284, h-96, 109, 37, 0)
-		button(hdc, "folder", "OPEN FOLDER", 402, h-96, 136, 37, 0)
+		if i := selectedIndex(); i >= 0 && missingLibraryFiles[app.items[i].Path] {
+			button(hdc, "locate", "LOCATE FILE", 402, h-96, 136, 37, 1)
+		} else {
+			button(hdc, "folder", "OPEN FOLDER", 402, h-96, 136, 37, 0)
+		}
 		button(hdc, "remove", "REMOVE", 547, h-96, 113, 37, 3)
 		button(hdc, "tempo-open", "SPEED UP", 672, h-96, 131, 37, 2)
 		button(hdc, "tl-open", "EDIT TIMELINE", 813, h-96, 177, 37, 1)
 	}
 	fill(hdc, 282, h-45, w-314, 1, palette.line)
-	textDraw(hdc, byteshort(app.status, 115), 284, h-39, w-350, 29, palette.muted, app.subFont, DT_LEFT)
+	footerStatus := app.status
+	if librarySaveError {
+		footerStatus = "Library changes unsaved. Click here to retry."
+		hit("retry-save", 284, h-39, w-350, 29)
+	}
+	textDraw(hdc, byteshort(footerStatus, 115), 284, h-39, w-350, 29, palette.muted, app.subFont, DT_LEFT)
 	pBitBlt.Call(realDC, 0, 0, uintptr(w), uintptr(h), hdc, 0, 0, 0x00CC0020)
 	pSelectObject.Call(memDC, oldBitmap)
 	pDeleteObject.Call(bmp)
@@ -1204,6 +1250,36 @@ func paintAI(hdc uintptr, w, h int) {
 	textDraw(hdc, info, 287, h-103, w-470, 27, palette.muted, app.microFont, DT_LEFT)
 }
 
+func relinkSelected() {
+	i := selectedIndex()
+	if i < 0 {
+		return
+	}
+	item := app.items[i]
+	ext := strings.ToLower(filepath.Ext(item.Path))
+	filter := utfMultiSZ("Replacement " + ext + "\x00*" + ext + "\x00\x00")
+	buf := make([]uint16, 32768)
+	ofn := openFilenameW{LStructSize: uint32(unsafe.Sizeof(openFilenameW{})), HwndOwner: app.hwnd, Filter: &filter[0], File: &buf[0], MaxFile: uint32(len(buf)), Title: utf("Locate " + item.Name), Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST}
+	ret, _, _ := pGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	if ret == 0 {
+		return
+	}
+	path := syscallUTF16(buf)
+	if !strings.EqualFold(filepath.Ext(path), ext) {
+		status("Choose a file of the original type.")
+		return
+	}
+	for j, m := range app.items {
+		if j != i && strings.EqualFold(m.Path, path) {
+			status("That file already has a library entry.")
+			return
+		}
+	}
+	app.items[i].Path = path
+	app.selected = path
+	save()
+	status("Song location updated.")
+}
 func showFileDialog(interpreter bool) {
 	buf := make([]uint16, 32768)
 	filters := "AutoHotkey macros (*.ahk)\x00*.ahk\x00Executable macros (*.exe)\x00*.exe\x00All supported (*.ahk;*.exe)\x00*.ahk;*.exe\x00\x00"
@@ -1326,7 +1402,9 @@ func switchPage(page string) {
 	redraw()
 }
 func click(id string) {
-	if clickTimelineAction(id) { return }
+	if clickTimelineAction(id) {
+		return
+	}
 	if clickUpdateAction(id) {
 		return
 	}
@@ -1438,6 +1516,12 @@ func click(id string) {
 		setupAudioEngine()
 	case id == "lyre-setup-video":
 		setupVideoEngine()
+	case id == "source-options":
+		sourceOptions()
+	case id == "retry-save":
+		save()
+	case id == "locate":
+		relinkSelected()
 	case id == "video-visual":
 		setVideoMode(videoVisual)
 	case id == "video-overlay":
@@ -1505,7 +1589,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 		if x := recover(); x != nil {
 			logPath := filepath.Join(filepath.Dir(appDataPath()), "last_error.log")
 			_ = os.MkdirAll(filepath.Dir(logPath), 0755)
-			log := fmt.Sprintf("Cazy Lyre v3.11.0 crash\nMessage: 0x%X\nError: %v\n%s\n", message, x, debug.Stack())
+			log := fmt.Sprintf("Cazy Lyre v3.12.0 crash\nMessage: 0x%X\nError: %v\n%s\n", message, x, debug.Stack())
 			_ = os.WriteFile(logPath, []byte(log), 0644)
 			out = 0
 		}
@@ -1630,7 +1714,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 		return 0
 	case WM_MOUSEMOVE:
 		x, y := signedword(lParam), int(int16((lParam>>16)&0xFFFF))
-		if app.page == "timeline" && (wParam & 1) != 0 && x>=312 && x<=app.w-67 && y>=382 && y<=457 {
+		if app.page == "timeline" && (wParam&1) != 0 && x >= 312 && x <= app.w-67 && y >= 382 && y <= 457 {
 			timelineScrub(x)
 			return 0
 		}
@@ -1642,7 +1726,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 		return 0
 	case WM_LBUTTONDOWN:
 		x, y := signedword(lParam), int(int16((lParam>>16)&0xFFFF))
-		if app.page == "timeline" && x>=312 && x<=app.w-67 && y>=382 && y<=457 {
+		if app.page == "timeline" && x >= 312 && x <= app.w-67 && y >= 382 && y <= 457 {
 			timelineScrub(x)
 			return 0
 		}
@@ -1706,7 +1790,20 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 			return 0
 		}
 		// No Escape handler, no keyboard hooks.
-	case WM_TIMER: // Enables live health monitoring without injecting any hotkeys.
+	case WM_APP + 9:
+		select {
+		case missingLibraryFiles = <-libraryHealth:
+			nextHealthCheck = time.Now().Add(15 * time.Second)
+			checkingLibrary = false
+			redraw()
+		default:
+		}
+		return 0
+	case WM_TIMER:
+		if !checkingLibrary && time.Now().After(nextHealthCheck) {
+			checkLibraryFiles(hwnd)
+		}
+		// Enables live health monitoring without injecting any hotkeys.
 		if !updater.autoChecked {
 			updater.autoChecked = true
 			checkUpdateOnline(true) // once at startup, without blocking the GUI
@@ -1800,7 +1897,11 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 				app.lyrePrepared = result.Score
 				app.lyrePreparedTitle = result.Title
 				app.lyrePreparedMode = result.Mode
+				modeLabel := lyreArrangeDisplay(result.Mode)
 				qualityNote := ""
+				if result.Score.ExactKeys {
+					modeLabel = "Copied visible keys"
+				}
 				if result.Score.CreativeKeptSections > 0 || result.Score.CreativeChordRepairs > 0 {
 					qualityNote = fmt.Sprintf(" · AI recovered %d chords; retained %d original sections", result.Score.CreativeChordRepairs, result.Score.CreativeKeptSections)
 				}
@@ -1808,7 +1909,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 					qualityNote += fmt.Sprintf(" · Agent %d calls, estimated $%.3f", result.Score.AgentCalls, result.Score.AgentSpentUSD)
 				}
 				status(fmt.Sprintf("PREVIEW READY: %s from %s · %s · %d events · %.1f sec%s. PLAY, then EXPORT + ADD.",
-					lyreArrangeDisplay(result.Mode), formatLyreStartTime(result.Score.SourceStartMs), qualityDisplay(result.Score.Quality), len(result.Score.Events),
+					modeLabel, formatLyreStartTime(result.Score.SourceStartMs), qualityDisplay(result.Score.Quality), len(result.Score.Events),
 					float64(result.Score.DurationMs)/1000, qualityNote))
 			}
 		default:
@@ -1961,7 +2062,7 @@ func main() {
 		fmt.Println("Could not register window class:", err)
 		return
 	}
-	title := utf("Cazy Lyre v3.11.0 | Windsong Lyre Studio")
+	title := utf("Cazy Lyre v3.12.0 | Windsong Lyre Studio")
 	hwnd, _, err := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)),
 		WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE,
 		CW_USEDEFAULT, CW_USEDEFAULT, 1120, 755, 0, 0, hinst, 0)

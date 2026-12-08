@@ -1,3 +1,21 @@
+Cazy Lyre 3.12.0
+
+Auto Vis and Lyre Keys copy detected Windsong overlay presses directly to AHK,
+including simultaneous keys, rolls, repeats and silence after the start marker.
+Hybrid uses soundtrack timing and the normal arrangement controls.
+For falling-note piano videos, a failed scan opens a frame where you can mark
+middle C and the neighboring D, retry the scan or choose the soundtrack.
+
+Open Source Options after importing a song to choose a MIDI track, hear the
+source, or compare ten seconds of the prepared lyre arrangement. MIDI track
+previews play their original pitches on a harp. Lead and Backing focus are
+experimental audio filters. They estimate recurring accompaniment and its
+residual, so a repeating vocal or a changing backing can end up in either part.
+Clean Melody follows one voice and shifts whole phrases into the lyre range.
+
+In Macro Library, select a missing song and use Locate File. Save errors offer
+Retry. Timeline Lab remembers the order you added cuts, including overlaps.
+
 CAZY LYRE v3.0 - CREATIVE LYRE CONVERTER + LIVE SONG SEARCH
 ========================================================
 

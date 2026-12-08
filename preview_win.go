@@ -60,6 +60,9 @@ func previewActions(score lyreScore) []midiPreviewAction {
 }
 
 func previewMusic(ctx context.Context, score lyreScore) error {
+	return playActions(ctx, previewActions(score))
+}
+func playActions(ctx context.Context, acts []midiPreviewAction) error {
 	var handle uintptr
 	code, _, _ := midiOutOpen.Call(uintptr(unsafe.Pointer(&handle)), uintptr(^uint32(0)), 0, 0, 0)
 	if code != 0 || handle == 0 {
@@ -69,7 +72,6 @@ func previewMusic(ctx context.Context, score lyreScore) error {
 	defer midiOutReset.Call(handle)
 	// General MIDI program 46 (0-based) = orchestral harp.
 	midiOutShortMsg.Call(handle, uintptr(0xC0|(46<<8)))
-	acts := previewActions(score)
 	if len(acts) == 0 {
 		return errors.New("no notes to preview")
 	}
