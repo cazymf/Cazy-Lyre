@@ -849,11 +849,12 @@ func updateEditorVisibility() {
 	if app.search == 0 {
 		return
 	}
-	if app.page == "settings" || app.page == "ai" || app.page == "lyre" || app.page == "songsearch" || app.page == "instrument" || app.page == "tempo" || app.page == "updates" {
-		pShowWindow.Call(app.search, SW_HIDE)
-	} else {
-		pShowWindow.Call(app.search, SW_SHOW)
+	switch app.page {
+	case "library", "favorites", "running":
 		pMoveWindow.Call(app.search, 324, 315, uintptr(app.w-585), 26, 1)
+		pShowWindow.Call(app.search, SW_SHOW)
+	default:
+		pShowWindow.Call(app.search, SW_HIDE)
 	}
 	if app.keyEdit != 0 {
 		if app.page == "ai" {
@@ -969,7 +970,7 @@ func paint(hwnd uintptr) {
 	textDraw(hdc, "ADMIN SESSION ACTIVE", 55, h-132, 162, 27, palette.white, app.microFont, DT_LEFT)
 	textDraw(hdc, "Elevated macro launcher", 34, h-97, 181, 20, palette.muted, app.subFont, DT_LEFT)
 	textDraw(hdc, "ESC stays untouched", 34, h-75, 181, 20, palette.green, app.subFont, DT_LEFT)
-	textDraw(hdc, "v3.13.0   ·   ADMIN MODE", 22, h-28, 210, 15, palette.subtle, app.microFont, DT_LEFT)
+	textDraw(hdc, "v3.13.1   ·   ADMIN MODE", 22, h-28, 210, 15, palette.subtle, app.microFont, DT_LEFT)
 	// Header
 	textDraw(hdc, "CONTROL CENTER", 284, 29, 450, 25, palette.accent2, app.microFont, DT_LEFT)
 	title := "Your macros, organized."
@@ -1614,7 +1615,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 		if x := recover(); x != nil {
 			logPath := filepath.Join(filepath.Dir(appDataPath()), "last_error.log")
 			_ = os.MkdirAll(filepath.Dir(logPath), 0755)
-			log := fmt.Sprintf("Cazy Lyre v3.13.0 crash\nMessage: 0x%X\nError: %v\n%s\n", message, x, debug.Stack())
+			log := fmt.Sprintf("Cazy Lyre v3.13.1 crash\nMessage: 0x%X\nError: %v\n%s\n", message, x, debug.Stack())
 			_ = os.WriteFile(logPath, []byte(log), 0644)
 			out = 0
 		}
@@ -2092,7 +2093,7 @@ func main() {
 		fmt.Println("Could not register window class:", err)
 		return
 	}
-	title := utf("Cazy Lyre v3.13.0 | Windsong Lyre Studio")
+	title := utf("Cazy Lyre v3.13.1 | Windsong Lyre Studio")
 	hwnd, _, err := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)),
 		WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE,
 		CW_USEDEFAULT, CW_USEDEFAULT, 1120, 755, 0, 0, hinst, 0)
