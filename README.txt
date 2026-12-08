@@ -1,3 +1,7 @@
+Cazy Lyre 3.13.0
+
+Open Song Generator. Pick a mood, click Generate song, then Listen. Save to library keeps the song as a playable macro. Change one part lets you remake just the intro, chorus or ending. The local composer recognizes basic mood and speed words.
+
 Cazy Lyre 3.12.0
 
 Auto Vis and Lyre Keys copy detected Windsong overlay presses directly to AHK,

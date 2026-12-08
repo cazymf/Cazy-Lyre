@@ -878,6 +878,14 @@ func updateEditorVisibility() {
 		}
 	}
 	setLyreVisible()
+	if generator.edit != 0 {
+		if app.page == "generator" {
+			pMoveWindow.Call(generator.edit, 306, 203, uintptr(maxInt(200, app.w-375)), 29, 1)
+			pShowWindow.Call(generator.edit, SW_SHOW)
+		} else {
+			pShowWindow.Call(generator.edit, SW_HIDE)
+		}
+	}
 	if app.songQuery != 0 {
 		if app.page == "songsearch" {
 			pShowWindow.Call(app.songQuery, SW_SHOW)
@@ -945,22 +953,23 @@ func paint(hwnd uintptr) {
 	textDraw(hdc, "CAZY LYRE", 81, 25, 162, 31, palette.white, app.brandFont, DT_LEFT)
 	textDraw(hdc, "AI  +  MACRO MANAGER", 82, 54, 168, 15, palette.subtle, app.microFont, DT_LEFT)
 	fill(hdc, 21, 100, 213, 1, palette.line)
-	textDraw(hdc, "WORKSPACE", 25, 125, 200, 24, palette.subtle, app.microFont, DT_LEFT)
-	nav(hdc, "library", "Macro Library", "All imported scripts", 155, app.page == "library")
-	nav(hdc, "favorites", "Favorites", "Pinned quick access", 204, app.page == "favorites")
-	nav(hdc, "running", "Now Running", "Active macro session", 253, app.page == "running")
-	nav(hdc, "ai", "AI Studio", "Generate and fix macros", 302, app.page == "ai")
-	nav(hdc, "lyre", "Lyre Converter", "MP4 / MP3 / MIDI to AHK", 351, app.page == "lyre")
-	nav(hdc, "instrument", "Lyre Capture", "One-time sound calibration", 400, app.page == "instrument")
-	nav(hdc, "updates", "Updates", "Check, install, restart", 449, app.page == "updates")
-	nav(hdc, "settings", "Settings", "Interpreter + preferences", 498, app.page == "settings")
+	textDraw(hdc, "WORKSPACE", 25, 102, 200, 24, palette.subtle, app.microFont, DT_LEFT)
+	nav(hdc, "library", "Macro Library", "All imported scripts", 130, app.page == "library")
+	nav(hdc, "favorites", "Favorites", "Pinned quick access", 179, app.page == "favorites")
+	nav(hdc, "running", "Now Running", "Active macro session", 228, app.page == "running")
+	nav(hdc, "ai", "AI Studio", "Generate and fix macros", 277, app.page == "ai")
+	nav(hdc, "lyre", "Lyre Converter", "MP4 / MP3 / MIDI to AHK", 326, app.page == "lyre")
+	nav(hdc, "generator", "Song Generator", "Make an original lyre song", 375, app.page == "generator")
+	nav(hdc, "instrument", "Lyre Capture", "One-time sound calibration", 424, app.page == "instrument")
+	nav(hdc, "updates", "Updates", "Check, install, restart", 473, app.page == "updates")
+	nav(hdc, "settings", "Settings", "Interpreter + preferences", 522, app.page == "settings")
 	// Bottom account-like tile.
 	rounded(hdc, 18, h-144, 218, 104, palette.panel, palette.border, 15)
 	dot(hdc, 40, h-118, 5, palette.green)
 	textDraw(hdc, "ADMIN SESSION ACTIVE", 55, h-132, 162, 27, palette.white, app.microFont, DT_LEFT)
 	textDraw(hdc, "Elevated macro launcher", 34, h-97, 181, 20, palette.muted, app.subFont, DT_LEFT)
 	textDraw(hdc, "ESC stays untouched", 34, h-75, 181, 20, palette.green, app.subFont, DT_LEFT)
-	textDraw(hdc, "v3.12.0   ·   ADMIN MODE", 22, h-28, 210, 15, palette.subtle, app.microFont, DT_LEFT)
+	textDraw(hdc, "v3.13.0   ·   ADMIN MODE", 22, h-28, 210, 15, palette.subtle, app.microFont, DT_LEFT)
 	// Header
 	textDraw(hdc, "CONTROL CENTER", 284, 29, 450, 25, palette.accent2, app.microFont, DT_LEFT)
 	title := "Your macros, organized."
@@ -994,6 +1003,9 @@ func paint(hwnd uintptr) {
 	if app.page == "timeline" {
 		title = "Timeline Lab."
 	}
+	if app.page == "generator" {
+		title = "Song Generator"
+	}
 	textDraw(hdc, title, 282, 53, w-550, 47, palette.white, app.titleFont, DT_LEFT)
 	subtitle := "A dedicated home for every script in your setup."
 	if app.page == "updates" {
@@ -1017,40 +1029,47 @@ func paint(hwnd uintptr) {
 	if app.page == "timeline" {
 		subtitle = "Trim intros, select where playback starts and ends, remove sections; keep your original."
 	}
+	if app.page == "generator" {
+		subtitle = "Choose a mood, make a song and hear it on the lyre."
+	}
 	textDraw(hdc, subtitle, 284, 97, w-320, 21, palette.muted, app.subFont, DT_LEFT)
-	button(hdc, "import", "+  IMPORT MACROS", w-205, 50, 173, 40, 1)
-	// Hero
-	rounded(hdc, 282, 139, w-313, 133, palette.hero, 0x363465, 21)
-	fill(hdc, 301, 161, 4, 87, palette.accent)
-	textDraw(hdc, "ACTIVE SESSION", 322, 154, 310, 27, palette.accent2, app.microFont, DT_LEFT)
-	runningText := "No macro is running"
-	if activeCount() == 1 {
-		if s := latestSession(); s != nil {
-			runningText = s.Name
+	if app.page != "generator" {
+		button(hdc, "import", "+  IMPORT MACROS", w-205, 50, 173, 40, 1)
+		// Hero
+		rounded(hdc, 282, 139, w-313, 133, palette.hero, 0x363465, 21)
+		fill(hdc, 301, 161, 4, 87, palette.accent)
+		textDraw(hdc, "ACTIVE SESSION", 322, 154, 310, 27, palette.accent2, app.microFont, DT_LEFT)
+		runningText := "No macro is running"
+		if activeCount() == 1 {
+			if s := latestSession(); s != nil {
+				runningText = s.Name
+			}
 		}
+		if activeCount() > 1 {
+			runningText = fmt.Sprintf("%d macros running", activeCount())
+		}
+		textDraw(hdc, runningText, 321, 179, w-797, 37, palette.white, app.headingFont, DT_LEFT)
+		hint := "Select a macro and click Launch (or double-click it)."
+		if active() {
+			hint = fmt.Sprintf("%d active · %s Mode · individual macro hotkeys still work", activeCount(), strings.Title(app.mode))
+		}
+		textDraw(hdc, hint, 322, 215, w-770, 27, palette.muted, app.subFont, DT_LEFT)
+		// Persistent two-button switch, visible on every page.
+		singleStyle, multiStyle := 0, 0
+		if app.mode == "single" {
+			singleStyle = 1
+		} else {
+			multiStyle = 1
+		}
+		button(hdc, "mode-single", "SINGLE MODE", w-411, 151, 174, 32, singleStyle)
+		button(hdc, "mode-multi", "MULTI MODE", w-228, 151, 174, 32, multiStyle)
+		button(hdc, "run", "▶ LAUNCH", w-457, 194, 126, 42, 2)
+		button(hdc, "stop", "■ STOP", w-322, 194, 149, 42, 3)
+		button(hdc, "stopall", "STOP ALL", w-163, 194, 125, 42, 3)
 	}
-	if activeCount() > 1 {
-		runningText = fmt.Sprintf("%d macros running", activeCount())
-	}
-	textDraw(hdc, runningText, 321, 179, w-797, 37, palette.white, app.headingFont, DT_LEFT)
-	hint := "Select a macro and click Launch (or double-click it)."
-	if active() {
-		hint = fmt.Sprintf("%d active · %s Mode · individual macro hotkeys still work", activeCount(), strings.Title(app.mode))
-	}
-	textDraw(hdc, hint, 322, 215, w-770, 27, palette.muted, app.subFont, DT_LEFT)
-	// Persistent two-button switch, visible on every page.
-	singleStyle, multiStyle := 0, 0
-	if app.mode == "single" {
-		singleStyle = 1
-	} else {
-		multiStyle = 1
-	}
-	button(hdc, "mode-single", "SINGLE MODE", w-411, 151, 174, 32, singleStyle)
-	button(hdc, "mode-multi", "MULTI MODE", w-228, 151, 174, 32, multiStyle)
-	button(hdc, "run", "▶ LAUNCH", w-457, 194, 126, 42, 2)
-	button(hdc, "stop", "■ STOP", w-322, 194, 149, 42, 3)
-	button(hdc, "stopall", "STOP ALL", w-163, 194, 125, 42, 3)
-	if app.page == "updates" {
+	if app.page == "generator" {
+		paintGenerator(hdc, w)
+	} else if app.page == "updates" {
 		paintUpdates(hdc, w, h)
 	} else if app.page == "settings" {
 		paintSettings(hdc, w, h)
@@ -1396,12 +1415,18 @@ func finishRename() {
 // Centralized page navigation. A converter completion, a manual import,
 // and sidebar navigation must all synchronize Win32 child controls.
 func switchPage(page string) {
+	if app.page == "generator" || page == "generator" {
+		stopLyrePreview()
+	}
 	app.page = page
 	app.scroll = 0
 	updateEditorVisibility()
 	redraw()
 }
 func click(id string) {
+	if generatorAction(id) {
+		return
+	}
 	if clickTimelineAction(id) {
 		return
 	}
@@ -1589,7 +1614,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 		if x := recover(); x != nil {
 			logPath := filepath.Join(filepath.Dir(appDataPath()), "last_error.log")
 			_ = os.MkdirAll(filepath.Dir(logPath), 0755)
-			log := fmt.Sprintf("Cazy Lyre v3.12.0 crash\nMessage: 0x%X\nError: %v\n%s\n", message, x, debug.Stack())
+			log := fmt.Sprintf("Cazy Lyre v3.13.0 crash\nMessage: 0x%X\nError: %v\n%s\n", message, x, debug.Stack())
 			_ = os.WriteFile(logPath, []byte(log), 0644)
 			out = 0
 		}
@@ -1647,6 +1672,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 			WS_CHILD|ES_AUTOHSCROLL,
 			832, 618, 115, 24, hwnd, ID_EDIT_AI_FILENAME, 0, 0)
 		pSendMessageW.Call(app.aiFileName, WM_SETFONT, app.subFont, 1)
+		initGenerator(hwnd, editClass)
 		app.lyreSong, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(editClass)), 0,
 			WS_CHILD|ES_AUTOHSCROLL, 522, 484, 350, 30,
 			hwnd, ID_EDIT_LYRE_SONG, 0, 0)
@@ -1923,7 +1949,11 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 				if r.Err != nil {
 					status("Preview audio unavailable: " + r.Err.Error())
 				} else {
-					status("Preview finished. Export when you're happy with the arrangement.")
+					if app.page == "generator" {
+						status("Like this version? Save it to your library.")
+					} else {
+						status("Preview finished. Export when you're happy with the arrangement.")
+					}
 				}
 			}
 		default:
@@ -2062,7 +2092,7 @@ func main() {
 		fmt.Println("Could not register window class:", err)
 		return
 	}
-	title := utf("Cazy Lyre v3.12.0 | Windsong Lyre Studio")
+	title := utf("Cazy Lyre v3.13.0 | Windsong Lyre Studio")
 	hwnd, _, err := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)),
 		WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE,
 		CW_USEDEFAULT, CW_USEDEFAULT, 1120, 755, 0, 0, hinst, 0)

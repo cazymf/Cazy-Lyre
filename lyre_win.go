@@ -365,12 +365,14 @@ func beginLyrePreview() {
 		status("Prepare a song first, then click PLAY PREVIEW.")
 		return
 	}
+	previewLyreScore(app.lyrePrepared)
+}
+func previewLyreScore(score lyreScore) {
 	stopLyrePreview()
 	ctx, cancel := context.WithCancel(context.Background())
 	app.lyrePreviewCancel = cancel
 	app.lyrePreviewID++
 	id := app.lyrePreviewID
-	score := app.lyrePrepared
 	hwnd := app.hwnd
 	status("Playing Windows harp preview — this approximates, but does not exactly match, Genshin's lyre sound.")
 	go func() {
