@@ -1,5 +1,9 @@
 # CAZY Lyre audio overhaul checkpoint
 
+## 3.17.1 updater recovery
+
+- When the anonymous API returns HTTP 403 or 429, the updater checks the same repository's public latest-release redirect and reads the checksum from the immutable, versioned asset URL. The ZIP still passes existing checksum and staging validation.
+
 ## 3.17.0 silent development and bounded review
 
 - Added optional deeper review modes with original-signal adjudication and structured review history. The existing automatic recommendations still use the established default profile.

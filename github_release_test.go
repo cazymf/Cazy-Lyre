@@ -1,9 +1,62 @@
 package main
 
 import (
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 )
+
+type updateRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f updateRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestGithubRateLimitFallback(t *testing.T) {
+	const repo = "cazymf/Cazy-Lyre"
+	const browser = "https://github.com/" + repo + "/releases/"
+	const api = "https://api.github.com/repos/" + repo + "/releases?per_page=40"
+	const asset = browser + "download/v3.17.1/Cazy_Lyre_Windows.zip"
+	hash := strings.Repeat("a", 64)
+	for _, tt := range []struct {
+		status   int
+		location string
+		hash     string
+		failure  bool
+	}{
+		{403, browser + "tag/v3.17.1", hash, false},
+		{429, "/" + repo + "/releases/tag/v3.17.1", hash, false},
+		{403, "https://example.com/" + repo + "/releases/tag/v3.17.1", hash, true},
+		{403, "https://github.com/" + repo + "2/releases/tag/v3.17.1", hash, true},
+		{403, browser + "tag/v3.17.1-beta", hash, true},
+		{403, browser + "tag/v3.17.1", "invalid", true},
+	} {
+		client := &http.Client{Transport: updateRoundTripper(func(r *http.Request) (*http.Response, error) {
+			response := &http.Response{Request: r, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}
+			switch r.URL.String() {
+			case api:
+				response.StatusCode = tt.status
+			case browser + "latest":
+				response.StatusCode = http.StatusFound
+				response.Header.Set("Location", tt.location)
+			case asset + ".sha256":
+				response.StatusCode = http.StatusOK
+				response.Body = io.NopCloser(strings.NewReader(tt.hash + "  Cazy_Lyre_Windows.zip\n"))
+			default:
+				return nil, fmt.Errorf("unexpected request to %s", r.URL)
+			}
+			return response, nil
+		})}
+		manifest, err := fetchLatestGithubLyre(client, repo)
+		if tt.failure {
+			if err == nil || manifest.Version != "" {
+				t.Fatalf("accepted invalid release or checksum: %+v", tt)
+			}
+		} else if err != nil || manifest.Version != "3.17.1" || manifest.URL != asset || manifest.SHA256 != hash {
+			t.Fatalf("HTTP %d fallback: %+v, %v", tt.status, manifest, err)
+		}
+	}
+}
 
 func TestGithubRepo(t *testing.T) {
 	for _, x := range []string{"cazymf/Cazy-Lyre", "owner/repo-2"} {

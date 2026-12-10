@@ -13,6 +13,7 @@ import (
 
 var repoPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,38}/[a-zA-Z0-9_.-]{1,100}$`)
 var checksumPattern = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+var stableTagPattern = regexp.MustCompile(`^v[0-9]+(\.[0-9]+){2,3}$`)
 
 type githubAsset struct {
 	Name   string `json:"name"`
@@ -100,6 +101,7 @@ func chooseGithubLyre(releases []githubRelease) (releaseManifest, githubAsset, e
 }
 
 func fetchLatestGithubLyre(client *http.Client, repo string) (releaseManifest, error) {
+	repo = strings.TrimSpace(repo)
 	if e := validGithubRepo(repo); e != nil {
 		return releaseManifest{}, e
 	}
@@ -117,7 +119,12 @@ func fetchLatestGithubLyre(client *http.Client, repo string) (releaseManifest, e
 			return releaseManifest{}, fmt.Errorf("GitHub repo %s is not published yet (404). Run the GitHub setup once", repo)
 		}
 		if resp.StatusCode == 403 || resp.StatusCode == 429 {
-			return releaseManifest{}, fmt.Errorf("GitHub API rate-limited update check (HTTP %d)", resp.StatusCode)
+			resp.Body.Close()
+			found, err := fetchPublicGithubRelease(client, repo)
+			if err != nil {
+				return releaseManifest{}, fmt.Errorf("GitHub API returned HTTP %d and public release lookup failed: %w", resp.StatusCode, err)
+			}
+			return found, nil
 		}
 		return releaseManifest{}, fmt.Errorf("GitHub releases request returned HTTP %d", resp.StatusCode)
 	}
@@ -129,7 +136,49 @@ func fetchLatestGithubLyre(client *http.Client, repo string) (releaseManifest, e
 	if e != nil || found.Version == "" || found.SHA256 != "" {
 		return found, e
 	}
-	req, _ = http.NewRequest(http.MethodGet, sidecar.URL, nil)
+	return fetchGithubChecksum(client, found, sidecar.URL)
+}
+
+func fetchPublicGithubRelease(client *http.Client, repo string) (releaseManifest, error) {
+	// GitHub's public latest-release route redirects to the published tag.
+	// Inspect that redirect without following it or parsing a web page.
+	base := "https://github.com/" + repo + "/releases/"
+	redirect := *client
+	redirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := redirect.Get(base + "latest")
+	if err != nil {
+		return releaseManifest{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusMovedPermanently &&
+		resp.StatusCode != http.StatusSeeOther && resp.StatusCode != http.StatusTemporaryRedirect &&
+		resp.StatusCode != http.StatusPermanentRedirect {
+		return releaseManifest{}, fmt.Errorf("GitHub latest release returned HTTP %d", resp.StatusCode)
+	}
+	location, err := resp.Location()
+	prefix := "/" + repo + "/releases/tag/"
+	if err != nil || location.Scheme != "https" || !strings.EqualFold(location.Host, "github.com") ||
+		location.User != nil || location.RawQuery != "" || location.Fragment != "" ||
+		!strings.HasPrefix(strings.ToLower(location.Path), strings.ToLower(prefix)) {
+		return releaseManifest{}, errors.New("GitHub latest release did not redirect to the configured repository")
+	}
+	tag := location.Path[len(prefix):]
+	if !stableTagPattern.MatchString(tag) {
+		return releaseManifest{}, errors.New("GitHub latest release did not provide a stable version tag")
+	}
+	version := strings.TrimPrefix(tag, "v")
+	if _, err := compareLyreVersions(version, "0"); err != nil {
+		return releaseManifest{}, err
+	}
+	manifest := releaseManifest{Version: version, URL: base + "download/" + tag + "/Cazy_Lyre_Windows.zip"}
+	return fetchGithubChecksum(client, manifest, manifest.URL+".sha256")
+}
+
+func fetchGithubChecksum(client *http.Client, found releaseManifest, checksumURL string) (releaseManifest, error) {
+	req, e := http.NewRequest(http.MethodGet, checksumURL, nil)
+	if e != nil {
+		return releaseManifest{}, e
+	}
 	req.Header.Set("User-Agent", "Cazy-Lyre-GitHub-Updater/3.9")
 	checksumResponse, e := client.Do(req)
 	if e != nil {
