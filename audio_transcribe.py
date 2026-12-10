@@ -119,6 +119,9 @@ PROFILES = ("fast", "balanced", "high", "maximum")
 
 
 def analyze(path, profile, focus, model=None):
+    automatic = profile.startswith("auto-")
+    profile = {"auto-fast": "balanced", "auto-high": "high",
+               "auto-maximum": "maximum"}.get(profile, profile)
     progress("5% · Decoding audio")
     audio = decode_audio(path)
     if len(audio) < RATE // 10 or not np.isfinite(audio).all():
@@ -150,6 +153,33 @@ def analyze(path, profile, focus, model=None):
                     progress("90% · Tracking the predominant fundamental")
                     f0 = fundamental_track(harmonic)
         notes = merge(primary, candidates, spectrum, f0)
+    uncertain = []
+    if automatic:
+        uncertain = uncertain_sections(audio, notes)
+        # A short, targeted second source view avoids discarding the original
+        # mix or repeating neural inference across the whole song.
+        limit = {"balanced": 2, "high": 5, "maximum": 12}[profile]
+        if uncertain:
+            from audio_focus import focus_signal
+            progress("91% · Refining passages with weak pitch evidence")
+            rescues = []
+            selected = sorted(uncertain, key=lambda region: -region[2])[:limit]
+            for i, (start, end, _) in enumerate(selected, 1):
+                left = max(0, start - RATE)
+                right = min(len(audio), end + RATE)
+                lead = focus_signal(audio[left:right], "lead")
+                if np.max(np.abs(lead)) < 1e-5:
+                    continue
+                span = 2 / len(selected)
+                refined = predict(lead, model, 91 + (i - 1) * span, span,
+                                  f"Refining passage {i}/{len(selected)}")
+                origin = left / RATE
+                rescues.extend((onset + origin, offset + origin, pitch, amp, None)
+                               for onset, offset, pitch, amp, _ in decode(refined, .42, .26, 5)
+                               if start / RATE <= onset + origin < end / RATE)
+            if rescues:
+                notes = merge([(*note, None) for note in notes], rescues, spectrum, f0)
+            uncertain = uncertain_sections(audio, notes)
     progress("94% · Estimating beat grid and key")
     envelope = librosa.onset.onset_strength(y=audio, sr=RATE, hop_length=512)
     local = None
@@ -170,7 +200,30 @@ def analyze(path, profile, focus, model=None):
          "Pitch": int(pitch), "Velocity": max(1, min(127, round(amplitude * 127)))}
         for start, end, pitch, amplitude in notes if min(end, duration) - max(0, start) >= .001
     ], "bpm": bpm, "beats": beat_ms.astype(int).tolist(), "key": key,
-        "harmony": estimate_harmony(notes), "confidence": round(confidence, 3)}
+        "harmony": estimate_harmony(notes), "confidence": round(confidence, 3),
+        "uncertain_sections": len(uncertain)}
+
+
+def uncertain_sections(audio, notes):
+    """Find audible regions with scant or weak pitched evidence."""
+    stride = 4 * RATE
+    rms_floor = .13 * float(np.sqrt(np.mean(audio ** 2)))
+    upcoming = 0
+    active = []
+    result = []
+    for start in range(0, len(audio), stride):
+        end = min(start + stride, len(audio))
+        active = [note for note in active if note[1] > start / RATE]
+        while upcoming < len(notes) and notes[upcoming][0] < end / RATE:
+            active.append(notes[upcoming])
+            upcoming += 1
+        if end - start < RATE // 2:
+            continue
+        rms = float(np.sqrt(np.mean(audio[start:end] ** 2)))
+        strength = float(np.median([note[3] for note in active])) if active else 0
+        if rms > max(.001, rms_floor) and strength < .56:
+            result.append((start, end, rms * (.56 - strength)))
+    return result
 
 
 def decode_audio(path):
@@ -267,7 +320,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source")
     parser.add_argument("output", type=Path)
-    parser.add_argument("profile", choices=PROFILES)
+    parser.add_argument("profile", choices=(*PROFILES, "auto-fast", "auto-high", "auto-maximum"))
     parser.add_argument("focus", choices=("mix", "lead", "backing"))
     args = parser.parse_args()
     args.output.write_text(json.dumps(analyze(args.source, args.profile, args.focus),

@@ -86,6 +86,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("work", type=Path)
     parser.add_argument("--real", action="store_true", help="Also re-encode public librosa examples to MP3")
+    parser.add_argument("--automatic", action="store_true", help="Compare 3.15 profiles to one-click modes")
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     model = engine.PitchModel()
@@ -99,7 +100,8 @@ def main():
             jobs.append((path, None))
     results = []
     for path, reference in jobs:
-        for profile in ("legacy", *engine.PROFILES):
+        profiles = ("balanced", "high", "maximum", "auto-fast", "auto-high", "auto-maximum") if args.automatic else ("legacy", *engine.PROFILES)
+        for profile in profiles:
             started = time.perf_counter()
             if profile == "legacy":
                 _, _, events = engine.inference.predict(path, legacy_model)

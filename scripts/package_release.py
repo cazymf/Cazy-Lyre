@@ -21,6 +21,7 @@ extra = [
     'INSTALL_CAPTURE_ENGINE.cmd', 'INSTALL_VIDEO_ENGINE.cmd',
     'capture_lyre.py', 'sampled_preview.py', 'video_notes.py', 'Lyre_Demo.mid',
     'README.txt', 'README_v3_7_TEMPO_LAB.md', 'README_v3_9_GITHUB_UPDATER.md', 'README_v3_10_SONG_SYNC.md', 'README_v3_11_TIMELINE_LAB.md', 'AUDIO_ENGINE.md',
+    'ARCHITECTURE.md', 'PROGRESS.md', 'ROADMAP.md', 'TESTING.md',
 ]
 missing = [n for n in must_have if not (ROOT / n).is_file()]
 if missing:

@@ -343,6 +343,10 @@ type noteCandidate struct {
 }
 
 func createLyreScoreQuality(notes []pianoEvent, skipMs int64, speed float64, quality string) (lyreScore, error) {
+	return createLyreScoreWithShift(notes, skipMs, speed, quality, pickShift)
+}
+
+func createLyreScoreWithShift(notes []pianoEvent, skipMs int64, speed float64, quality string, chooseShift func([]pianoEvent) int) (lyreScore, error) {
 	quality = normalizeLyreQuality(quality)
 	if len(notes) == 0 {
 		return lyreScore{}, errors.New("no notes available")
@@ -364,7 +368,7 @@ func createLyreScoreQuality(notes []pianoEvent, skipMs int64, speed float64, qua
 	if quality == qualityClean {
 		picked = selectMelody(picked)
 	}
-	shift := pickShift(picked)
+	shift := chooseShift(picked)
 	if quality == qualityClean {
 		fitMelodyPhrases(picked, shift)
 	}

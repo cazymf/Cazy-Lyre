@@ -17,11 +17,12 @@ import (
 )
 
 type lyreResult struct {
-	Path  string
-	Title string
-	Mode  string
-	Err   error
-	Score lyreScore
+	Automatic *automaticPreview
+	Path      string
+	Title     string
+	Mode      string
+	Err       error
+	Score     lyreScore
 }
 
 var lyreResults = make(chan lyreResult, 3)
@@ -116,7 +117,10 @@ func chooseLyreFile() {
 		}
 		return
 	}
-	path := syscallUTF16(buf)
+	importLyreSource(syscallUTF16(buf))
+}
+
+func importLyreSource(path string) {
 	if path == "" {
 		return
 	}
@@ -130,7 +134,12 @@ func chooseLyreFile() {
 	app.lyreSelectedPath = path
 	clearLyrePrepared()
 	setText(app.lyreSong, displayName(path))
-	status("File selected. For MP4 select VISUAL / HYBRID / AUDIO. Then PREPARE PREVIEW.")
+	updateEditorVisibility()
+	if automaticLyrePage() {
+		status("Audio imported. Click Convert.")
+	} else {
+		status("File selected. For MP4 select VISUAL / HYBRID / AUDIO. Then PREPARE PREVIEW.")
+	}
 }
 func syscallUTF16(buf []uint16) string {
 	n := 0
@@ -345,6 +354,7 @@ func clearLyrePrepared() {
 	app.lyrePrepared = lyreScore{}
 	app.lyrePreparedTitle = ""
 	app.lyrePreparedMode = ""
+	lyreAutomatic = automaticPreview{}
 }
 func setLyreArrangeMode(mode string) {
 	if app.lyreBusy {
@@ -457,8 +467,15 @@ func nudgeLyreOffset(seconds int64) {
 	status(fmt.Sprintf("Song will start at %s (%d seconds). Click PREPARE PREVIEW.", next, startMs/1000))
 }
 func paintLyre(hdc uintptr, w, h int) {
+	if automaticLyrePage() {
+		paintAutomaticLyre(hdc, w)
+		return
+	}
 	rounded(hdc, 283, 280, w-315, 131, palette.panel, palette.border, 16)
 	textDraw(hdc, "STEP 1  ·  IMPORT PIANO MP4 / AUDIO / MIDI", 302, 284, w-354, 22, palette.accent2, app.microFont, DT_LEFT)
+	if lyreExpert && (app.lyreSelectedPath == "" || audioInput(app.lyreSelectedPath)) {
+		button(hdc, "lyre-expert", "BACK TO AUTOMATIC", w-249, 281, 202, 25, 0)
+	}
 	button(hdc, "lyre-import", "+ IMPORT SONG / VIDEO", 304, 308, 184, 35, 1)
 	button(hdc, "lyre-find", "FIND SONG BY NAME", 495, 308, 188, 35, 0)
 	button(hdc, "lyre-setup", "SETUP AUDIO ENGINE", w-249, 308, 202, 35, 0)
@@ -554,13 +571,13 @@ func setLyreVisible() {
 		if v == 0 {
 			continue
 		}
-		if app.page == "lyre" {
+		if app.page == "lyre" && !automaticLyrePage() {
 			pShowWindow.Call(v, SW_SHOW)
 		} else {
 			pShowWindow.Call(v, SW_HIDE)
 		}
 	}
-	if app.page == "lyre" {
+	if app.page == "lyre" && !automaticLyrePage() {
 		pMoveWindow.Call(app.lyreSong, 403, 531, 300, 27, 1)
 		pMoveWindow.Call(app.lyreOffset, 384, 563, 97, 27, 1)
 		pMoveWindow.Call(app.lyreSpeed, 789, 531, 79, 27, 1)

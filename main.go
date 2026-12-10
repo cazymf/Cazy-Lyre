@@ -1514,7 +1514,31 @@ func click(id string) {
 			openSongSource(n)
 		}
 	case id == "lyre-convert":
-		lyreConvertSelected()
+		if automaticLyrePage() {
+			convertAutomatically()
+		} else {
+			lyreConvertSelected()
+		}
+	case id == "lyre-expert":
+		if !app.lyreBusy {
+			lyreExpert = !lyreExpert
+			updateEditorVisibility()
+			redraw()
+		}
+	case id == "auto-fast" || id == "auto-high" || id == "auto-maximum":
+		if !app.lyreBusy {
+			for i, mode := range automaticModes {
+				if id == mode.id && i != automaticMode {
+					automaticMode = i
+					clearLyrePrepared()
+					status("Click Convert to use " + mode.label + ".")
+				}
+			}
+		}
+	case strings.HasPrefix(id, "auto-preview-"):
+		if index, err := strconv.Atoi(strings.TrimPrefix(id, "auto-preview-")); err == nil {
+			selectAutomaticPreview(index)
+		}
 	case id == "lyre-minus-10":
 		nudgeLyreOffset(-10)
 	case id == "lyre-minus-1":
@@ -1934,6 +1958,11 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 			if result.Err != nil {
 				status("Lyre conversion failed: " + byteshort(result.Err.Error(), 130))
 				msgBox("Cazy Lyre Conversion", result.Err.Error(), MB_OK|MB_ICONERROR)
+			} else if result.Automatic != nil {
+				lyreAutomatic = *result.Automatic
+				app.lyrePreparedTitle = result.Title
+				app.lyrePreparedMode = lyreArrangeStandard
+				selectAutomaticPreview(0)
 			} else if result.Score.Quality != app.lyreQuality || result.Mode != app.lyreArrangeMode {
 				status("Quality or arrangement mode changed. Click PREPARE PREVIEW again.")
 			} else {
