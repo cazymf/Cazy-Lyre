@@ -18,6 +18,7 @@ type pianoEvent struct {
 	Velocity int
 	Channel  int
 	Ms       int64
+	EndMs    int64
 }
 type tempoEvent struct {
 	tick uint64
@@ -28,6 +29,7 @@ type lyreEvent struct {
 	Keys string
 }
 type lyreScore struct {
+	Audio                *audioAnalysis
 	ExactKeys            bool
 	AgentSpentUSD        float64      // estimated Sol API usage for this Agent Pro arrangement
 	AgentCalls           int          // successful Agent Pro calls

@@ -231,6 +231,7 @@ type config struct {
 	Mode             string  `json:"mode,omitempty"`
 	AIModel          string  `json:"ai_model,omitempty"`
 	LyreQuality      string  `json:"lyre_quality,omitempty"`
+	AudioProfile     string  `json:"audio_profile,omitempty"`
 	LyreArrangeMode  string  `json:"lyre_arrange_mode,omitempty"`
 	AgentBudgetCents int     `json:"agent_budget_cents,omitempty"`
 	VideoMode        string  `json:"video_mode,omitempty"`
@@ -379,7 +380,7 @@ func checkLibraryFiles(hwnd uintptr) {
 var librarySaveError bool
 
 func configSnapshot() config {
-	return config{Version: 7, Interpreter: app.interpreter, Mode: app.mode, AIModel: app.aiModel, LyreQuality: app.lyreQuality, LyreArrangeMode: app.lyreArrangeMode, AgentBudgetCents: normalizeAgentBudget(app.agentBudgetCents), VideoMode: app.videoMode, AIEditMode: app.aiEditMode, Macros: app.items}
+	return config{Version: 7, Interpreter: app.interpreter, Mode: app.mode, AIModel: app.aiModel, LyreQuality: app.lyreQuality, AudioProfile: selectedAudioProfile, LyreArrangeMode: app.lyreArrangeMode, AgentBudgetCents: normalizeAgentBudget(app.agentBudgetCents), VideoMode: app.videoMode, AIEditMode: app.aiEditMode, Macros: app.items}
 }
 func save() {
 	dir := filepath.Dir(app.cfgPath)
@@ -412,6 +413,11 @@ func load() {
 			app.mode = normalizeMode(cfg.Mode) // old v1.1 libraries default to Single Mode
 			app.aiModel = normalizeAIModel(cfg.AIModel)
 			app.lyreQuality = normalizeLyreQuality(cfg.LyreQuality)
+			for _, profile := range audioProfiles {
+				if cfg.AudioProfile == profile.id {
+					selectedAudioProfile = profile.id
+				}
+			}
 			app.lyreArrangeMode = normalizeLyreArrangeMode(cfg.LyreArrangeMode)
 			app.agentBudgetCents = normalizeAgentBudget(cfg.AgentBudgetCents)
 			app.videoMode = normalizeVideoMode(cfg.VideoMode)
@@ -879,6 +885,7 @@ func updateEditorVisibility() {
 		}
 	}
 	setLyreVisible()
+	layoutLyreEdit()
 	if generator.edit != 0 {
 		if app.page == "generator" {
 			pMoveWindow.Call(generator.edit, 306, 203, uintptr(maxInt(200, app.w-375)), 29, 1)
@@ -970,7 +977,7 @@ func paint(hwnd uintptr) {
 	textDraw(hdc, "ADMIN SESSION ACTIVE", 55, h-132, 162, 27, palette.white, app.microFont, DT_LEFT)
 	textDraw(hdc, "Elevated macro launcher", 34, h-97, 181, 20, palette.muted, app.subFont, DT_LEFT)
 	textDraw(hdc, "ESC stays untouched", 34, h-75, 181, 20, palette.green, app.subFont, DT_LEFT)
-	textDraw(hdc, "v3.13.1   ·   ADMIN MODE", 22, h-28, 210, 15, palette.subtle, app.microFont, DT_LEFT)
+	textDraw(hdc, "v"+lyreVersion+"   ·   ADMIN MODE", 22, h-28, 210, 15, palette.subtle, app.microFont, DT_LEFT)
 	// Header
 	textDraw(hdc, "CONTROL CENTER", 284, 29, 450, 25, palette.accent2, app.microFont, DT_LEFT)
 	title := "Your macros, organized."
@@ -998,6 +1005,9 @@ func paint(hwnd uintptr) {
 	if app.page == "lyre" {
 		title = "Lyre Converter."
 	}
+	if app.page == "lyre-edit" {
+		title = "Edit Lyre Preview"
+	}
 	if app.page == "tempo" {
 		title = "Tempo Lab."
 	}
@@ -1022,7 +1032,10 @@ func paint(hwnd uintptr) {
 		subtitle = "Capture all 21 real Genshin notes once for an accurate virtual instrument."
 	}
 	if app.page == "lyre" {
-		subtitle = "Extract MP4 piano notes visually, preview your lyre arrangement, then export."
+		subtitle = "Transcribe audio, video or MIDI, then edit and preview your lyre arrangement."
+	}
+	if app.page == "lyre-edit" {
+		subtitle = app.lyrePreparedTitle
 	}
 	if app.page == "tempo" {
 		subtitle = "Speed up already-created AHK songs without losing your original."
@@ -1034,7 +1047,7 @@ func paint(hwnd uintptr) {
 		subtitle = "Choose a mood, make a song and hear it on the lyre."
 	}
 	textDraw(hdc, subtitle, 284, 97, w-320, 21, palette.muted, app.subFont, DT_LEFT)
-	if app.page != "generator" {
+	if app.page != "generator" && app.page != "lyre-edit" {
 		button(hdc, "import", "+  IMPORT MACROS", w-205, 50, 173, 40, 1)
 		// Hero
 		rounded(hdc, 282, 139, w-313, 133, palette.hero, 0x363465, 21)
@@ -1080,6 +1093,8 @@ func paint(hwnd uintptr) {
 		paintInstrument(hdc, w, h)
 	} else if app.page == "lyre" {
 		paintLyre(hdc, w, h)
+	} else if app.page == "lyre-edit" {
+		paintLyreEdit(hdc, w, h)
 	} else if app.page == "songsearch" {
 		paintSongSearch(hdc, w, h)
 	} else if app.page == "tempo" {
@@ -1542,6 +1557,8 @@ func click(id string) {
 		setupAudioEngine()
 	case id == "lyre-setup-video":
 		setupVideoEngine()
+	case id == "lyre-edit" || id == "lyre-edit-apply" || id == "lyre-edit-cancel":
+		editLyreAction(id)
 	case id == "source-options":
 		sourceOptions()
 	case id == "retry-save":
@@ -1615,7 +1632,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 		if x := recover(); x != nil {
 			logPath := filepath.Join(filepath.Dir(appDataPath()), "last_error.log")
 			_ = os.MkdirAll(filepath.Dir(logPath), 0755)
-			log := fmt.Sprintf("Cazy Lyre v3.13.1 crash\nMessage: 0x%X\nError: %v\n%s\n", message, x, debug.Stack())
+			log := fmt.Sprintf("Cazy Lyre v%s crash\nMessage: 0x%X\nError: %v\n%s\n", lyreVersion, message, x, debug.Stack())
 			_ = os.WriteFile(logPath, []byte(log), 0644)
 			out = 0
 		}
@@ -1674,6 +1691,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 			832, 618, 115, 24, hwnd, ID_EDIT_AI_FILENAME, 0, 0)
 		pSendMessageW.Call(app.aiFileName, WM_SETFONT, app.subFont, 1)
 		initGenerator(hwnd, editClass)
+		initLyreEdit(hwnd, editClass)
 		app.lyreSong, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(editClass)), 0,
 			WS_CHILD|ES_AUTOHSCROLL, 522, 484, 350, 30,
 			hwnd, ID_EDIT_LYRE_SONG, 0, 0)
@@ -2093,7 +2111,7 @@ func main() {
 		fmt.Println("Could not register window class:", err)
 		return
 	}
-	title := utf("Cazy Lyre v3.13.1 | Windsong Lyre Studio")
+	title := utf("Cazy Lyre v" + lyreVersion + " | Windsong Lyre Studio")
 	hwnd, _, err := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)),
 		WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_VISIBLE,
 		CW_USEDEFAULT, CW_USEDEFAULT, 1120, 755, 0, 0, hinst, 0)

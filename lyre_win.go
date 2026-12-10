@@ -70,7 +70,7 @@ if not exist "%ENV%\Scripts\python.exe" (
 )
 "%ENV%\Scripts\python.exe" -m pip install --upgrade pip
 if errorlevel 1 goto FAIL
-"%ENV%\Scripts\python.exe" -m pip install "basic-pitch[onnx]"
+"%ENV%\Scripts\python.exe" -m pip install "basic-pitch[onnx]==0.4.0" "librosa==0.11.0" "imageio-ffmpeg>=0.5,<1"
 if errorlevel 1 goto FAIL
 if not exist "%ENV%\Scripts\basic-pitch.exe" goto FAIL
 echo.
@@ -193,11 +193,27 @@ func lyreConvertSelected() {
 	quality := app.lyreQuality // snapshot GUI state before starting worker
 	videoMode := app.videoMode
 	track, focus := selectedTrack, audioFocus
+	profile := selectedAudioProfile
 	model := app.aiModel
 	agentBudget := normalizeAgentBudget(app.agentBudgetCents)
 	clearLyrePrepared()
 	go func() {
-		score, e := prepareLyreWithVideo(path, skipMs, speed, quality, videoMode, track, focus)
+		report := func(msg string) {
+			select {
+			case creativeProgress <- msg:
+			default:
+			}
+			pPostMessageW.Call(uiHWND, WM_APP+5, 0, 0)
+		}
+		var score lyreScore
+		var e error
+		if audioInput(path) {
+			score, e = prepareAudioLyre(path, skipMs, speed, quality, profile, focus, report)
+		} else if isVideoPath(path) && videoMode == videoAudio {
+			score, e = prepareVideoLyreProfile(path, skipMs, speed, quality, videoMode, focus, profile, report)
+		} else {
+			score, e = prepareLyreWithVideo(path, skipMs, speed, quality, videoMode, track, focus)
+		}
 		finalTitle := title
 		if e == nil && !score.ExactKeys && (arrangeMode == lyreArrangeCreative || arrangeMode == lyreArrangeAgent) {
 			if key == "" {
@@ -210,13 +226,7 @@ func lyreConvertSelected() {
 			} else {
 				initialEvents := len(score.Events)
 				refs := lyreSourceBundle{Version: 1, SourceFile: path, StartMs: score.SourceStartMs, PlaybackSpeed: score.PlaybackSpeed, Transpose: score.SemitoneShift, PianoNotes: score.SourcePiano}
-				report := func(msg string) {
-					select {
-					case creativeProgress <- msg:
-					default:
-					}
-					pPostMessageW.Call(uiHWND, WM_APP+5, 0, 0)
-				}
+				analysis := score.Audio
 				report(fmt.Sprintf("Visual/audio transcription complete: %d events. Starting %s...", initialEvents, lyreArrangeDisplay(arrangeMode)))
 				if arrangeMode == lyreArrangeAgent {
 					score, e = createAgentProArrangement(key, title, score, refs, agentBudget, report)
@@ -224,6 +234,7 @@ func lyreConvertSelected() {
 					score, e = createCreativeArrangement(key, model, title, "Create a complete, recognizable, smooth Genshin lyre version of this imported song. Full Arrangement is preferred; creatively repair false notes and rough chords rather than blindly following transcription.", score, refs, report)
 				}
 				if e == nil {
+					score.Audio = analysis
 					finalTitle = title + " - " + lyreArrangeDisplay(arrangeMode)
 					if verr := validateNonemptyAHK(generateLyreAHK(finalTitle, score)); verr != nil {
 						e = fmt.Errorf("Creative AI generated unplayable output: %w", verr)
@@ -243,6 +254,13 @@ func prepareLyreWithVideo(path string, skipMs int64, speed float64, quality stri
 }
 
 func prepareLyre(path string, skipMs int64, speed float64, quality string, track int, focus string) (lyreScore, error) {
+	if audioInput(path) {
+		return prepareAudioLyre(path, skipMs, speed, quality, "balanced", focus, nil)
+	}
+	return prepareLegacyLyre(path, skipMs, speed, quality, track, focus)
+}
+
+func prepareLegacyLyre(path string, skipMs int64, speed float64, quality string, track int, focus string) (lyreScore, error) {
 	midiPath := path
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext != ".mid" && ext != ".midi" {
@@ -459,7 +477,12 @@ func paintLyre(hdc uintptr, w, h int) {
 		hint = app.lyreSelectedPath
 	}
 	button(hdc, "source-options", "SOURCE OPTIONS", w-249, 381, 202, 25, 0)
-	textDraw(hdc, byteshort(hint, 70), 304, 380, w-565, 23, palette.muted, app.subFont, DT_LEFT)
+	hintWidth := w - 565
+	if audioInput(app.lyreSelectedPath) || (isVideoPath(app.lyreSelectedPath) && app.videoMode == videoAudio) {
+		button(hdc, "source-options", audioProfileLabel()+" ▼", w-410, 381, 151, 25, 1)
+		hintWidth -= 162
+	}
+	textDraw(hdc, byteshort(hint, 70), 304, 380, hintWidth, 23, palette.muted, app.subFont, DT_LEFT)
 
 	rounded(hdc, 283, 417, w-315, 79, palette.panel, palette.border, 16)
 	textDraw(hdc, "STEP 2  ·  LYRE QUALITY + ARRANGEMENT MODE", 302, 420, w-355, 21, palette.accent2, app.microFont, DT_LEFT)
@@ -513,15 +536,17 @@ func paintLyre(hdc uintptr, w, h int) {
 	button(hdc, "lyre-convert", prepLabel, w-251, 561, 200, 34, 2)
 
 	rounded(hdc, 283, 609, w-315, 64, palette.panel, palette.border, 16)
-	textDraw(hdc, "STEP 4  ·  LISTEN AND EXPORT", 302, 609, w-356, 22, palette.accent2, app.microFont, DT_LEFT)
+	summary := "STEP 4  ·  LISTEN AND EXPORT"
+	if app.lyrePrepared.Audio != nil {
+		summary = app.lyrePrepared.Audio.summary()
+	}
+	textDraw(hdc, summary, 302, 609, w-515, 22, palette.accent2, app.microFont, DT_LEFT)
+	if len(app.lyrePrepared.Events) > 0 {
+		button(hdc, "lyre-edit", "EDIT PREVIEW", w-190, 609, 139, 22, 0)
+	}
 	button(hdc, "lyre-preview", "▶ PLAY PREVIEW", 304, 634, 163, 31, 2)
 	button(hdc, "lyre-preview-stop", "■ STOP", 473, 634, 104, 31, 3)
 	button(hdc, "lyre-export", "EXPORT + ADD TO LIBRARY", 585, 634, 242, 31, 1)
-	summary := "Prepare a song first"
-	if len(app.lyrePrepared.Events) > 0 {
-		summary = fmt.Sprintf("%s · %d events", lyreArrangeDisplay(app.lyrePreparedMode), len(app.lyrePrepared.Events))
-	}
-	_ = summary
 	button(hdc, "lyre-preview-sampled", "REAL LYRE SOUND", 834, 634, maxInt(130, w-885), 31, 2)
 }
 func setLyreVisible() {

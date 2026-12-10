@@ -20,7 +20,7 @@ extra = [
     'Create_Desktop_Shortcut.cmd', 'Create_Cazy_Lyre_Desktop_Shortcut.ps1',
     'INSTALL_CAPTURE_ENGINE.cmd', 'INSTALL_VIDEO_ENGINE.cmd',
     'capture_lyre.py', 'sampled_preview.py', 'video_notes.py', 'Lyre_Demo.mid',
-    'README.txt', 'README_v3_7_TEMPO_LAB.md', 'README_v3_9_GITHUB_UPDATER.md', 'README_v3_10_SONG_SYNC.md', 'README_v3_11_TIMELINE_LAB.md',
+    'README.txt', 'README_v3_7_TEMPO_LAB.md', 'README_v3_9_GITHUB_UPDATER.md', 'README_v3_10_SONG_SYNC.md', 'README_v3_11_TIMELINE_LAB.md', 'AUDIO_ENGINE.md',
 ]
 missing = [n for n in must_have if not (ROOT / n).is_file()]
 if missing:
@@ -32,7 +32,7 @@ source += sorted(n.name for n in ROOT.glob('*.py'))
 source += ['build_windows.cmd', 'SETUP_GITHUB_UPDATES.cmd',
            'SETUP_GITHUB_UPDATES.ps1', 'Update-Apply.ps1', '.gitignore',
            '.github/workflows/release-windows.yml',
-           'scripts/package_release.py']
+           'scripts/package_release.py', 'scripts/benchmark_audio.py']
 files = list(dict.fromkeys(must_have + [n for n in extra + source if (ROOT / n).is_file()]))
 out = ROOT / 'dist'
 out.mkdir(exist_ok=True)

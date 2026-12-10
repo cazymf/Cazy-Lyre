@@ -16,7 +16,7 @@ import (
 	"strings"
 )
 
-const lyreVersion = "3.13.1"
+const lyreVersion = "3.15.0"
 
 // Update feeds are plain HTTPS JSON. Each download must match the publisher's SHA-256.
 type releaseManifest struct {

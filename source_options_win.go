@@ -96,6 +96,11 @@ func sourceOptions() {
 		add(1, "Full mix", audioFocus == "mix")
 		add(2, "Lead focus (audio, experimental)", audioFocus == "lead")
 		add(3, "Backing focus (audio, experimental)", audioFocus == "backing")
+		if audioInput(path) || (isVideoPath(path) && app.videoMode == videoAudio) {
+			for i, profile := range audioProfiles {
+				add(10+i, profile.label, selectedAudioProfile == profile.id)
+			}
+		}
 	}
 	add(4, "Listen to source (10 seconds)", false)
 	if len(app.lyrePrepared.Events) > 0 {
@@ -116,6 +121,9 @@ func sourceOptions() {
 		if id > 100 {
 			selectedTrack = int(id) - 100
 		}
+	} else if id >= 10 && id < 10+uintptr(len(audioProfiles)) {
+		selectedAudioProfile = audioProfiles[id-10].id
+		save()
 	} else {
 		audioFocus = map[uintptr]string{1: "mix", 2: "lead", 3: "backing"}[id]
 	}

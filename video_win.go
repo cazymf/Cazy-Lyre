@@ -134,6 +134,10 @@ func setVideoMode(mode string) {
 }
 
 func prepareVideoLyre(path string, skipMs int64, speed float64, quality string, mode string, focus string) (lyreScore, error) {
+	return prepareVideoLyreProfile(path, skipMs, speed, quality, mode, focus, "balanced", nil)
+}
+
+func prepareVideoLyreProfile(path string, skipMs int64, speed float64, quality string, mode string, focus, profile string, progress func(string)) (lyreScore, error) {
 	mode = normalizeVideoMode(mode)
 	py := videoPython()
 	if py == "" {
@@ -198,6 +202,9 @@ func prepareVideoLyre(path string, skipMs int64, speed float64, quality string, 
 		if !fileExists(wavPath) {
 			return lyreScore{}, errors.New("Video audio extraction did not produce a WAV file")
 		}
+		if mode == videoAudio {
+			return prepareAudioLyre(wavPath, skipMs, speed, quality, profile, focus, progress)
+		}
 		audioOut := filepath.Join(work, "audio_midi")
 		if err := os.MkdirAll(audioOut, 0700); err != nil {
 			return lyreScore{}, err
@@ -235,11 +242,7 @@ func prepareVideoLyre(path string, skipMs int64, speed float64, quality string, 
 		if e != nil {
 			return lyreScore{}, e
 		}
-		if mode == videoAudio {
-			notes = audioNotes
-		} else {
-			notes = mergeVideoAudioNotes(notes, audioNotes)
-		}
+		notes = mergeVideoAudioNotes(notes, audioNotes)
 	}
 	return createLyreScoreQuality(notes, skipMs, speed, quality)
 }

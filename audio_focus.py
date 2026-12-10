@@ -27,17 +27,23 @@ def separate(y, foreground):
     return librosa.istft(spectrum * mask, hop_length=512,length=len(y))
 
 
-def main(source,dest,mode):
-    y,rate=librosa.load(source,sr=22050,mono=True)
+def focus_signal(y, mode, rate=22050):
     stride=rate*12
     overlap=rate
+    out = np.empty_like(y)
+    for start in range(0,len(y),stride):
+        left=max(0,start-overlap)
+        end=min(len(y),start+stride)
+        block=y[left:min(len(y),end+overlap)]
+        focused=separate(block,mode=="lead")
+        out[start:end] = focused[start-left:end-left]
+    return out
+
+
+def main(source,dest,mode):
+    y,rate=librosa.load(source,sr=22050,mono=True)
     with sf.SoundFile(dest,mode="w",samplerate=rate,channels=1) as out:
-        for start in range(0,len(y),stride):
-            left=max(0,start-overlap)
-            end=min(len(y),start+stride)
-            block=y[left:min(len(y),end+overlap)]
-            focused=separate(block,mode=="lead")
-            out.write(focused[start-left:end-left])
+        out.write(focus_signal(y, mode, rate))
 
 if __name__=="__main__":
     main(*sys.argv[1:])
