@@ -35,12 +35,27 @@ class PitchModel(inference.Model):
             return
         ort = inference.ort
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 2
+        options.intra_op_num_threads = max(1, min(2, int(os.environ.get("OMP_NUM_THREADS", "2"))))
         providers = ["CPUExecutionProvider"]
-        if "CUDAExecutionProvider" in ort.get_available_providers():
+        if os.environ.get("CAZY_LYRE_DEVICE", "").lower() != "cpu" and "CUDAExecutionProvider" in ort.get_available_providers():
             providers.insert(0, "CUDAExecutionProvider")
         self.model_type = self.MODEL_TYPES.ONNX
-        self.model = ort.InferenceSession(str(build_icassp_2022_model_path(FilenameSuffix.onnx)),
+        source = build_icassp_2022_model_path(FilenameSuffix.onnx)
+        root = os.environ.get("CAZY_LYRE_MODEL_DIR")
+        if root:
+            directory = Path(root)
+            directory.mkdir(parents=True, exist_ok=True)
+            destination = directory / "basic-pitch-0.4.0.onnx"
+            if not destination.exists():
+                with tempfile.NamedTemporaryFile(dir=directory, delete=False) as child:
+                    temporary = Path(child.name)
+                try:
+                    shutil.copyfile(source, temporary)
+                    os.replace(temporary, destination)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            source = destination
+        self.model = ort.InferenceSession(str(source),
                                           sess_options=options, providers=providers)
         self.backend = self.model.get_providers()[0].replace("ExecutionProvider", "")
 
@@ -116,12 +131,18 @@ def merge(primary, candidates, spectrum, f0=None):
 
 
 PROFILES = ("fast", "balanced", "high", "maximum")
+AUTOMATIC = {
+    "auto-fast": "balanced", "auto-balanced": "balanced", "auto-high": "high",
+    "auto-maximum": "maximum", "auto-extreme": "maximum", "auto-insane": "maximum",
+    "auto-convergence": "maximum",
+}
+DEEP_REFINEMENT = {"auto-extreme": (1, 8), "auto-insane": (2, 12), "auto-convergence": (3, 16)}
 
 
 def analyze(path, profile, focus, model=None):
-    automatic = profile.startswith("auto-")
-    profile = {"auto-fast": "balanced", "auto-high": "high",
-               "auto-maximum": "maximum"}.get(profile, profile)
+    mode = profile
+    automatic = mode in AUTOMATIC
+    profile = AUTOMATIC.get(mode, mode)
     progress("5% · Decoding audio")
     audio = decode_audio(path)
     if len(audio) < RATE // 10 or not np.isfinite(audio).all():
@@ -153,12 +174,14 @@ def analyze(path, profile, focus, model=None):
                     progress("90% · Tracking the predominant fundamental")
                     f0 = fundamental_track(harmonic)
         notes = merge(primary, candidates, spectrum, f0)
-    uncertain = []
+    uncertain, history = [], []
     if automatic:
         uncertain = uncertain_sections(audio, notes)
         # A short, targeted second source view avoids discarding the original
         # mix or repeating neural inference across the whole song.
         limit = {"balanced": 2, "high": 5, "maximum": 12}[profile]
+        if mode == "auto-balanced":
+            limit = 4
         if uncertain:
             from audio_focus import focus_signal
             progress("91% · Refining passages with weak pitch evidence")
@@ -179,6 +202,9 @@ def analyze(path, profile, focus, model=None):
                                if start / RATE <= onset + origin < end / RATE)
             if rescues:
                 notes = merge([(*note, None) for note in notes], rescues, spectrum, f0)
+            uncertain = uncertain_sections(audio, notes)
+        if mode in DEEP_REFINEMENT:
+            notes, history = refine_disputes(audio, notes, spectrum, f0, model, *DEEP_REFINEMENT[mode])
             uncertain = uncertain_sections(audio, notes)
     progress("94% · Estimating beat grid and key")
     envelope = librosa.onset.onset_strength(y=audio, sr=RATE, hop_length=512)
@@ -201,10 +227,93 @@ def analyze(path, profile, focus, model=None):
         for start, end, pitch, amplitude in notes if min(end, duration) - max(0, start) >= .001
     ], "bpm": bpm, "beats": beat_ms.astype(int).tolist(), "key": key,
         "harmony": estimate_harmony(notes), "confidence": round(confidence, 3),
-        "uncertain_sections": len(uncertain)}
+        "uncertain_sections": len(uncertain), "review_history": history}
 
 
-def uncertain_sections(audio, notes):
+def refine_disputes(audio, notes, spectrum, f0, model, rounds, region_limit):
+    """Director for the bounded challenger, investigator and evidence judge."""
+    review = []
+    if f0 is not None:
+        proposals = predominant_proposals(f0)
+        additions = judge_proposals(proposals, notes, spectrum, f0)
+        notes = sorted(notes + additions)
+        review.append({"start_ms": 0, "end_ms": round(1000 * len(audio) / RATE),
+                       "method": "predominant-pitch challenger",
+                       "proposed": len(proposals), "accepted": len(additions)})
+    for trial in range(rounds):
+        disputes = sorted(uncertain_sections(audio, notes, threshold=.62), key=lambda r: -r[2])
+        if not disputes:
+            break
+        additions = []
+        source = ("harmonic isolation", "foreground residual", "percussive rejection")[trial]
+        for left_edge, right_edge, _ in disputes[:region_limit]:
+            left = max(0, left_edge - RATE)
+            right = min(len(audio), right_edge + RATE)
+            window = audio[left:right]
+            if trial == 1:
+                from audio_focus import focus_signal
+                isolated = focus_signal(window, "lead")
+            else:
+                isolated, _ = librosa.effects.hpss(window, margin=(1.5 + trial, 2.0))
+            if np.max(np.abs(isolated)) < 1e-5:
+                continue
+            pulse = predict(isolated, model, 93, 0, f"Review {trial+1} · {source}")
+            origin = left / RATE
+            proposals = [(start+origin, end+origin, pitch, amp)
+                         for start, end, pitch, amp, _ in decode(pulse, .40, .26, 5)
+                         if left_edge / RATE <= start + origin < right_edge / RATE]
+            accepted = judge_proposals(proposals, notes + additions, spectrum, f0)
+            additions.extend(accepted)
+            review.append({"start_ms": round(1000 * left_edge / RATE),
+                           "end_ms": round(1000 * right_edge / RATE), "method": source,
+                           "proposed": len(proposals), "accepted": len(accepted)})
+        if not additions:
+            break
+        notes = sorted(notes + additions)
+    return notes, review
+
+
+def predominant_proposals(f0):
+    # Stable frame runs can challenge a missing neural event. Intermediate
+    # slides and repeats already covered by a transcription are discarded.
+    tracks = np.where(np.isfinite(f0), np.rint(f0), -1).astype(int)
+    breaks = np.r_[0, np.flatnonzero(np.diff(tracks)) + 1, len(tracks)]
+    return [(left * HOP / RATE, right * HOP / RATE, int(tracks[left]), .56)
+            for left, right in zip(breaks[:-1], breaks[1:])
+            if right - left >= 8 and 36 <= tracks[left] <= 88]
+
+
+def judge_proposals(proposals, prior, spectrum, f0):
+    """Preserve prior notes. Accept only independently supported additions."""
+    lookup = defaultdict(list)
+    for note in prior:
+        lookup[note[2]].append(note)
+    accepted = []
+    for note in sorted(proposals, key=lambda item: -item[3]):
+        start, end, pitch, strength = note
+        if strength < .53 or any(abs(start - other[0]) < .055 or
+                                 min(end, other[1]) > max(start, other[0])
+                                 for other in lookup[pitch]):
+            continue
+        peak, ratio = spectral_support(spectrum, pitch, start, end)
+        if peak < .055 or ratio < 3.5:
+            continue
+        if any(abs(start - other[0]) < .055 and strength < other[3] * .92
+               for harmonic in (12, 19, 24) for other in lookup[pitch-harmonic]):
+            continue
+        if f0 is not None:
+            lo = max(0, round(start * RATE / HOP))
+            hi = max(lo+1, round(end * RATE / HOP))
+            track = f0[lo:hi]
+            votes = np.count_nonzero(np.abs(track - pitch) < .45)
+            if votes < max(2, len(track) * .30):
+                continue
+        lookup[pitch].append(note)
+        accepted.append(note)
+    return accepted
+
+
+def uncertain_sections(audio, notes, threshold=.56):
     """Find audible regions with scant or weak pitched evidence."""
     stride = 4 * RATE
     rms_floor = .13 * float(np.sqrt(np.mean(audio ** 2)))
@@ -221,8 +330,8 @@ def uncertain_sections(audio, notes):
             continue
         rms = float(np.sqrt(np.mean(audio[start:end] ** 2)))
         strength = float(np.median([note[3] for note in active])) if active else 0
-        if rms > max(.001, rms_floor) and strength < .56:
-            result.append((start, end, rms * (.56 - strength)))
+        if rms > max(.001, rms_floor) and strength < threshold:
+            result.append((start, end, rms * (threshold - strength)))
     return result
 
 
@@ -320,7 +429,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("source")
     parser.add_argument("output", type=Path)
-    parser.add_argument("profile", choices=(*PROFILES, "auto-fast", "auto-high", "auto-maximum"))
+    parser.add_argument("profile", choices=(*PROFILES, *AUTOMATIC))
     parser.add_argument("focus", choices=("mix", "lead", "backing"))
     args = parser.parse_args()
     args.output.write_text(json.dumps(analyze(args.source, args.profile, args.focus),

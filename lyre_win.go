@@ -27,11 +27,15 @@ type lyreResult struct {
 
 var lyreResults = make(chan lyreResult, 3)
 
-func lyreAppDir() string { return filepath.Join(filepath.Dir(appDataPath()), "Lyre Studio") }
 func localAudioEngine() string {
 	return filepath.Join(os.Getenv("LOCALAPPDATA"), "Cazy Lyre", "audio_engine", "Scripts", "basic-pitch.exe")
 }
 func findAudioEngine() string {
+	if root, err := audioStorageRoot(); err == nil {
+		if p := filepath.Join(root, "audio_engine", "Scripts", "basic-pitch.exe"); fileExists(p) {
+			return p
+		}
+	}
 	if p := localAudioEngine(); fileExists(p) {
 		return p
 	}
@@ -50,7 +54,11 @@ func fileExists(p string) bool { st, e := os.Stat(p); return e == nil && !st.IsD
 const basicPitchSetup = `@echo off
 setlocal
 TITLE Cazy Lyre - Install Audio Transcription
-set "ENV=%LOCALAPPDATA%\Cazy Lyre\audio_engine"
+set "ENV=%~dp0audio_engine"
+set "PIP_CACHE_DIR=%~dp0pip-cache"
+set "TEMP=%~dp0work"
+set "TMP=%TEMP%"
+if not exist "%TEMP%" mkdir "%TEMP%"
 echo.
 echo  CAZY LYRE - AUDIO ENGINE SETUP
 echo  ===============================
@@ -86,7 +94,11 @@ exit /b 1
 `
 
 func setupAudioEngine() {
-	dir := lyreAppDir()
+	dir, err := audioStorageRoot()
+	if err != nil {
+		status(err.Error())
+		return
+	}
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		status(err.Error())
 		return
@@ -393,7 +405,11 @@ func beginLyrePreview() {
 		status("Prepare a song first, then click PLAY PREVIEW.")
 		return
 	}
-	previewLyreScore(app.lyrePrepared)
+	score := app.lyrePrepared
+	if automaticLyrePage() {
+		score = scoreForPlayback(score, automaticPlaybackSpeed)
+	}
+	previewLyreScore(score)
 }
 func previewLyreScore(score lyreScore) {
 	stopLyrePreview()
@@ -404,13 +420,15 @@ func previewLyreScore(score lyreScore) {
 	hwnd := app.hwnd
 	status("Playing Windows harp preview — this approximates, but does not exactly match, Genshin's lyre sound.")
 	go func() {
-		err := previewMusic(ctx, score)
+		err := playLyrePreview(ctx, score)
 		previewResults <- previewResult{ID: id, Err: err}
 		pPostMessageW.Call(hwnd, WM_APP+4, 0, 0)
 	}()
 }
 func stopLyrePreview() {
-	stopSampledSound()
+	if app.hwnd != 0 {
+		stopSampledSound()
+	}
 	if app.lyrePreviewCancel != nil {
 		app.lyrePreviewCancel()
 		app.lyrePreviewCancel = nil

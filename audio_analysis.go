@@ -9,13 +9,20 @@ import (
 
 type audioAnalysis struct {
 	UncertainSections int `json:"uncertain_sections"`
-	Notes             []pianoEvent
-	BPM               float64
-	Beats             []int64
-	Key               string
-	Confidence        float64
-	NoteCount         int
-	Harmony           []struct {
+	ReviewHistory     []struct {
+		StartMs  int64 `json:"start_ms"`
+		EndMs    int64 `json:"end_ms"`
+		Method   string
+		Proposed int
+		Accepted int
+	} `json:"review_history"`
+	Notes      []pianoEvent
+	BPM        float64
+	Beats      []int64
+	Key        string
+	Confidence float64
+	NoteCount  int
+	Harmony    []struct {
 		Ms    int64
 		Label string
 	}

@@ -62,7 +62,13 @@ func previewActions(score lyreScore) []midiPreviewAction {
 func previewMusic(ctx context.Context, score lyreScore) error {
 	return playActions(ctx, previewActions(score))
 }
+
+var playLyrePreview = previewMusic
+
 func playActions(ctx context.Context, acts []midiPreviewAction) error {
+	if len(acts) == 0 {
+		return errors.New("no notes to preview")
+	}
 	var handle uintptr
 	code, _, _ := midiOutOpen.Call(uintptr(unsafe.Pointer(&handle)), uintptr(^uint32(0)), 0, 0, 0)
 	if code != 0 || handle == 0 {
@@ -72,30 +78,32 @@ func playActions(ctx context.Context, acts []midiPreviewAction) error {
 	defer midiOutReset.Call(handle)
 	// General MIDI program 46 (0-based) = orchestral harp.
 	midiOutShortMsg.Call(handle, uintptr(0xC0|(46<<8)))
+	return dispatchPreview(ctx, acts, waitPreview, func(msg uintptr) {
+		midiOutShortMsg.Call(handle, msg)
+	})
+}
+
+func waitPreview(ctx context.Context, deadline time.Time) bool {
+	if delay := time.Until(deadline); delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+		}
+	}
+	return ctx.Err() == nil
+}
+
+func dispatchPreview(ctx context.Context, acts []midiPreviewAction, wait func(context.Context, time.Time) bool, emit func(uintptr)) error {
 	if len(acts) == 0 {
 		return errors.New("no notes to preview")
 	}
 	start := time.Now()
 	for _, act := range acts {
-		delay := time.Until(start.Add(time.Duration(act.at) * time.Millisecond))
-		if delay > 0 {
-			t := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				if !t.Stop() {
-					select {
-					case <-t.C:
-					default:
-					}
-				}
-				return nil
-			case <-t.C:
-			}
-		}
-		select {
-		case <-ctx.Done():
+		if !wait(ctx, start.Add(time.Duration(act.at)*time.Millisecond)) {
 			return nil
-		default:
 		}
 		kind := 0x80
 		velocity := 0
@@ -104,7 +112,7 @@ func playActions(ctx context.Context, acts []midiPreviewAction) error {
 			velocity = 95
 		}
 		msg := uintptr(kind | (act.pitch << 8) | (velocity << 16))
-		midiOutShortMsg.Call(handle, msg)
+		emit(msg)
 	}
 	return nil
 }

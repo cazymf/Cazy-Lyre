@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1525,14 +1526,27 @@ func click(id string) {
 			updateEditorVisibility()
 			redraw()
 		}
+	case id == "auto-more":
+		showAutomaticModes()
+	case id == "auto-cancel":
+		if automaticCancel != nil {
+			automaticCancel()
+			status("Stopping conversion.")
+		}
+	case id == "auto-speed":
+		speeds := []float64{.75, 1, 1.25, 1.5, 2}
+		for i, speed := range speeds {
+			if speed == automaticPlaybackSpeed {
+				stopLyrePreview()
+				automaticPlaybackSpeed = speeds[(i+1)%len(speeds)]
+				status("Playback speed changed. Click Play to listen.")
+				break
+			}
+		}
 	case id == "auto-fast" || id == "auto-high" || id == "auto-maximum":
-		if !app.lyreBusy {
-			for i, mode := range automaticModes {
-				if id == mode.id && i != automaticMode {
-					automaticMode = i
-					clearLyrePrepared()
-					status("Click Convert to use " + mode.label + ".")
-				}
+		for i, mode := range automaticModes[:3] {
+			if id == mode.id {
+				chooseAutomaticMode(i)
 			}
 		}
 	case strings.HasPrefix(id, "auto-preview-"):
@@ -1955,7 +1969,10 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 		select {
 		case result := <-lyreResults:
 			app.lyreBusy = false
-			if result.Err != nil {
+			automaticCancel = nil
+			if errors.Is(result.Err, context.Canceled) {
+				status("Conversion cancelled.")
+			} else if result.Err != nil {
 				status("Lyre conversion failed: " + byteshort(result.Err.Error(), 130))
 				msgBox("Cazy Lyre Conversion", result.Err.Error(), MB_OK|MB_ICONERROR)
 			} else if result.Automatic != nil {

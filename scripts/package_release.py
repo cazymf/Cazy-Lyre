@@ -33,7 +33,7 @@ source += sorted(n.name for n in ROOT.glob('*.py'))
 source += ['build_windows.cmd', 'SETUP_GITHUB_UPDATES.cmd',
            'SETUP_GITHUB_UPDATES.ps1', 'Update-Apply.ps1', '.gitignore',
            '.github/workflows/release-windows.yml',
-           'scripts/package_release.py', 'scripts/benchmark_audio.py']
+           'scripts/package_release.py', 'scripts/benchmark_audio.py', 'scripts/test_review.py']
 files = list(dict.fromkeys(must_have + [n for n in extra + source if (ROOT / n).is_file()]))
 out = ROOT / 'dist'
 out.mkdir(exist_ok=True)

@@ -87,10 +87,11 @@ def main():
     parser.add_argument("work", type=Path)
     parser.add_argument("--real", action="store_true", help="Also re-encode public librosa examples to MP3")
     parser.add_argument("--automatic", action="store_true", help="Compare 3.15 profiles to one-click modes")
+    parser.add_argument("--deep", action="store_true", help="Compare Maximum to bounded independent review modes")
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     model = engine.PitchModel()
-    legacy_model = engine.inference.Model(engine.ICASSP_2022_MODEL_PATH)
+    legacy_model = None if args.automatic or args.deep else engine.inference.Model(engine.ICASSP_2022_MODEL_PATH)
     jobs = list(fixtures(args.work))
     if args.real:
         for key in ("brahms", "nutcracker", "vibeace", "choice", "trumpet"):
@@ -100,7 +101,12 @@ def main():
             jobs.append((path, None))
     results = []
     for path, reference in jobs:
-        profiles = ("balanced", "high", "maximum", "auto-fast", "auto-high", "auto-maximum") if args.automatic else ("legacy", *engine.PROFILES)
+        if args.deep:
+            profiles = ("auto-maximum", "auto-extreme", "auto-insane", "auto-convergence")
+        elif args.automatic:
+            profiles = ("balanced", "high", "maximum", "auto-fast", "auto-high", "auto-maximum")
+        else:
+            profiles = ("legacy", *engine.PROFILES)
         for profile in profiles:
             started = time.perf_counter()
             if profile == "legacy":
@@ -111,6 +117,9 @@ def main():
                 notes = [(n["Ms"]/1000, n["EndMs"]/1000, n["Pitch"]) for n in result["notes"]]
             row = {"file": path.name, "profile": profile, "seconds": round(time.perf_counter()-started, 3),
                    "notes": len(notes), "metrics": score(reference, notes) if reference else None}
+            if profile != "legacy":
+                row["reviewed_sections"] = len(result.get("review_history", []))
+                row["accepted_review_notes"] = sum(r["accepted"] for r in result.get("review_history", []))
             results.append(row)
             print(json.dumps(row), flush=True)
             (args.work / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")

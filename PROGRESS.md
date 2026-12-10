@@ -1,5 +1,12 @@
 # CAZY Lyre audio overhaul checkpoint
 
+## 3.17.0 silent development and bounded review
+
+- Added optional deeper review modes with original-signal adjudication and structured review history. The existing automatic recommendations still use the established default profile.
+- Added G:/E: model and worker storage, persistent completed-transcription cache, cancellable hidden workers, and independent playback speed. The bundled ONNX inference model was verified on G:.
+- All development audio and playback validation for this milestone runs silently. Playback tests dispatch MIDI messages to memory and compare pitches, attack/release and monotonically scheduled deadlines.
+- Full model-agent plugins, supervised strategy learning, partial-job checkpoints and the full Quality Lab remain future work.
+
 ## 3.16.0 automatic conversion
 
 - Implemented the default one-click audio flow with Fast, High Accuracy and Maximum Accuracy Automatic, optional Expert Mode, cached evidence, and targeted reprocessing of low-evidence regions.

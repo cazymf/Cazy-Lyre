@@ -10,14 +10,29 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
 //go:embed audio_transcribe.py
 var audioTranscriptionScript []byte
+
+func audioWorkerThreads() string {
+	// MEMORYSTATUSEX: two DWORDs followed by seven uint64 values.
+	var memory [8]uint64
+	memory[0] = uint64(unsafe.Sizeof(memory))
+	status, _, _ := k32.NewProc("GlobalMemoryStatusEx").Call(uintptr(unsafe.Pointer(&memory[0])))
+	threads := 2
+	if status != 0 && (memory[2] < 8<<30 || memory[0]>>32 >= 80) {
+		threads = 1
+	}
+	if limit, err := strconv.Atoi(os.Getenv("CAZY_LYRE_CPU_THREADS")); err == nil && limit > 0 && limit < threads {
+		threads = limit
+	}
+	return strconv.Itoa(threads)
+}
 
 var audioProfiles = []struct{ id, label string }{
 	{"fast", "Fast"}, {"balanced", "Balanced"}, {"high", "High Accuracy"}, {"maximum", "Maximum Accuracy"},
@@ -98,8 +113,23 @@ func audioProfileLabel() string {
 }
 
 func analyzeAudio(path, profile, focus string, report func(string)) (audioAnalysis, error) {
+	return analyzeAudioContext(context.Background(), path, profile, focus, report)
+}
+
+func analyzeAudioContext(ctx context.Context, path, profile, focus string, report func(string)) (audioAnalysis, error) {
 	var result audioAnalysis
-	dir, err := os.MkdirTemp("", "cazy-lyre-transcription-*")
+	root, err := audioStorageRoot()
+	if err != nil {
+		return result, err
+	}
+	workerRoot := filepath.Join(root, "work")
+	if err := os.MkdirAll(workerRoot, 0700); err != nil {
+		return result, err
+	}
+	if err := os.MkdirAll(filepath.Join(root, "numba"), 0700); err != nil {
+		return result, err
+	}
+	dir, err := os.MkdirTemp(workerRoot, "transcription-*")
 	if err != nil {
 		return result, err
 	}
@@ -114,13 +144,18 @@ func analyzeAudio(path, profile, focus string, report func(string)) (audioAnalys
 	if focus != "lead" && focus != "backing" {
 		focus = "mix"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	dest := filepath.Join(dir, "analysis.json")
 	python := filepath.Join(filepath.Dir(findAudioEngine()), "python.exe")
 	cmd := exec.CommandContext(ctx, python, script, path, dest, profile, focus)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Env = append(cmd.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "TF_CPP_MIN_LOG_LEVEL=2")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x4000} // BELOW_NORMAL_PRIORITY_CLASS
+	threads := audioWorkerThreads()
+	cmd.Env = append(cmd.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "TF_CPP_MIN_LOG_LEVEL=2",
+		"TEMP="+dir, "TMP="+dir, "TMPDIR="+dir, "CAZY_LYRE_MODEL_DIR="+filepath.Join(root, "models"),
+		"OMP_NUM_THREADS="+threads, "OPENBLAS_NUM_THREADS="+threads, "MKL_NUM_THREADS="+threads,
+		"NUMBA_NUM_THREADS="+threads, "TF_NUM_INTRAOP_THREADS="+threads,
+		"TF_NUM_INTEROP_THREADS=1", "NUMBA_CACHE_DIR="+filepath.Join(root, "numba"))
 	if decoders, _ := filepath.Glob(filepath.Join(videoEngineDir(), "Lib", "site-packages", "imageio_ffmpeg", "binaries", "ffmpeg-*.exe")); len(decoders) > 0 {
 		cmd.Env = append(cmd.Env, "CAZY_LYRE_FFMPEG="+decoders[0])
 	}
@@ -146,7 +181,7 @@ func analyzeAudio(path, profile, focus string, report func(string)) (audioAnalys
 	}
 	if err := cmd.Wait(); err != nil {
 		if ctx.Err() != nil {
-			return result, fmt.Errorf("audio analysis timed out: %w", ctx.Err())
+			return result, fmt.Errorf("audio analysis stopped: %w", ctx.Err())
 		}
 		log := strings.TrimSpace(errorLog.String())
 		if len(log) > 1100 {

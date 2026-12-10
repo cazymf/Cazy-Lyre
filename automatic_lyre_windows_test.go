@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +16,7 @@ func TestAutomaticImportConvertPreviewPlay(t *testing.T) {
 	if dir == "" {
 		t.Skip("set CAZY_AUDIO_FIXTURES to the benchmark MP3 directory")
 	}
+	t.Setenv("CAZY_LYRE_STORAGE", t.TempDir())
 	priorApp, priorMode, priorExpert, priorPreview := app, automaticMode, lyreExpert, lyreAutomatic
 	t.Cleanup(func() {
 		stopLyrePreview()
@@ -69,9 +73,33 @@ func TestAutomaticImportConvertPreviewPlay(t *testing.T) {
 
 func playAutomaticTestPreview(t *testing.T) {
 	t.Helper()
+	original := playLyrePreview
+	t.Cleanup(func() { playLyrePreview = original })
+	playLyrePreview = func(ctx context.Context, score lyreScore) error {
+		actions := previewActions(score)
+		var deadlines []time.Time
+		var messages []uintptr
+		err := dispatchPreview(ctx, actions, func(_ context.Context, at time.Time) bool {
+			deadlines = append(deadlines, at)
+			return true
+		}, func(message uintptr) { messages = append(messages, message) })
+		if err != nil {
+			return err
+		}
+		if len(actions) == 0 || len(messages) != len(actions) || len(deadlines) != len(actions) {
+			return fmt.Errorf("offline playback dropped actions")
+		}
+		for i, act := range actions {
+			if deadlines[i].Sub(deadlines[0]).Milliseconds() != act.at-actions[0].at ||
+				int((messages[i]>>8)&0x7f) != act.pitch || (messages[i]&0xff == 0x90) != act.on {
+				return fmt.Errorf("offline MIDI schedule diverged at event %d", i)
+			}
+		}
+		return nil
+	}
 	click("lyre-preview")
 	if app.lyrePreviewCancel == nil {
-		t.Fatal("Play did not start Windows MIDI playback")
+		t.Fatal("Play did not start the offline scheduler")
 	}
 	select {
 	case result := <-previewResults:
@@ -81,7 +109,7 @@ func playAutomaticTestPreview(t *testing.T) {
 		previewResults <- result
 		winProc(0, WM_APP+4, 0, 0)
 	case <-time.After(15 * time.Second):
-		t.Fatal("Windows MIDI playback did not finish")
+		t.Fatal("offline playback did not finish")
 	}
 	if app.lyrePreviewCancel != nil || !strings.Contains(app.status, "Preview finished") {
 		t.Fatalf("playback result was not applied: %q", app.status)
@@ -93,6 +121,7 @@ func TestAutomaticRefinesWeakPassages(t *testing.T) {
 	if dir == "" {
 		t.Skip("set CAZY_AUDIO_FIXTURES to the benchmark MP3 directory")
 	}
+	t.Setenv("CAZY_LYRE_STORAGE", t.TempDir())
 	path := filepath.Join(dir, "recorded-nutcracker.mp3")
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		t.Skip("run the benchmark with --real to prepare this public fixture")
@@ -106,6 +135,9 @@ func TestAutomaticRefinesWeakPassages(t *testing.T) {
 	if err != nil || firstPass == 0 || preview.Limit == "" || len(preview.Candidates) == 0 {
 		t.Fatalf("refinement or uncertainty missing: %d refinement updates, %q, %v", firstPass, preview.Limit, err)
 	}
+	automaticAudioCache.Lock()
+	automaticAudioCache.path = ""
+	automaticAudioCache.Unlock()
 	cached, err := prepareAutomaticAudio(path, "auto-high", func(stage string) {
 		if strings.Contains(stage, "Decoding audio") {
 			t.Error("repeat conversion decoded the unchanged source")
@@ -113,5 +145,22 @@ func TestAutomaticRefinesWeakPassages(t *testing.T) {
 	})
 	if err != nil || len(cached.Candidates) != len(preview.Candidates) {
 		t.Fatalf("cached arrangement differs: %v", err)
+	}
+	deep, err := prepareAutomaticAudio(path, "auto-extreme", nil)
+	if err != nil || len(deep.Candidates) == 0 || len(deep.Candidates[0].Score.Audio.ReviewHistory) == 0 {
+		t.Fatalf("independent review did not return its evidence history: %v", err)
+	}
+}
+
+func TestIndependentPlaybackSpeedAndCancelledWork(t *testing.T) {
+	original := lyreScore{Events: []lyreEvent{{Ms: 0, Keys: "z"}, {Ms: 201, Keys: "x"}}, DurationMs: 201}
+	faster := scoreForPlayback(original, 2)
+	if faster.Events[1].Ms != 101 || faster.DurationMs != 101 || original.Events[1].Ms != 201 {
+		t.Fatalf("playback modified original score or mis-scaled timing: %+v", faster)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := prepareAutomaticAudioContext(ctx, "", "auto-convergence", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled request did work: %v", err)
 	}
 }
