@@ -26,7 +26,7 @@ func TestYouTubeLive(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	mp3, err := convertYouTube(ctx, canonical, root, ffmpeg)
+	mp3, err := convertYouTube(ctx, canonical, root, ffmpeg, os.Getenv("CAZY_LYRE_TEST_YOUTUBE_BROWSER"))
 	if err != nil {
 		t.Fatal(err)
 	}

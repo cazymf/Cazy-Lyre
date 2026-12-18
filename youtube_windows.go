@@ -27,6 +27,33 @@ var youtubeResults = make(chan youtubeResult, 1)
 var youtubeEdit uintptr
 var youtubeMP3, youtubeStatus string
 var youtubeBusy bool
+var youtubeBrowserIndex int
+
+var youtubeBrowsers = []struct{ label, name string }{
+	{"Anonymous", ""},
+	{"Firefox", "firefox"},
+	{"Edge", "edge"},
+	{"Chrome", "chrome"},
+}
+
+func cycleYouTubeBrowser() {
+	if !youtubeBusy {
+		youtubeBrowserIndex = (youtubeBrowserIndex + 1) % len(youtubeBrowsers)
+		redraw()
+	}
+}
+
+func youtubeDownloadArgs(deno, raw, link, browser string) ([]string, error) {
+	args := []string{"--ignore-config", "--no-playlist", "--no-progress", "--no-warnings", "--no-part", "--no-cache-dir", "--js-runtimes", "deno:" + deno, "--max-filesize", "250M", "-f", "bestaudio", "-o", raw}
+	switch browser {
+	case "":
+	case "firefox", "edge", "chrome":
+		args = append(args, "--cookies-from-browser", browser)
+	default:
+		return nil, errors.New("unsupported browser")
+	}
+	return append(args, "--", link), nil
+}
 
 func installYouTubeTool(ctx context.Context, dir, name, releaseURL string, zipped bool) (string, error) {
 	target := filepath.Join(dir, name)
@@ -146,7 +173,7 @@ func runYouTubeCommand(ctx context.Context, dir, exe string, args ...string) err
 	return fmt.Errorf("%s failed: %w", filepath.Base(exe), err)
 }
 
-func convertYouTube(ctx context.Context, link, root, ffmpeg string) (string, error) {
+func convertYouTube(ctx context.Context, link, root, ffmpeg, browser string) (string, error) {
 	tools := filepath.Join(root, "tools")
 	if err := os.MkdirAll(tools, 0700); err != nil {
 		return "", err
@@ -172,7 +199,11 @@ func convertYouTube(ctx context.Context, link, root, ffmpeg string) (string, err
 	id := strings.TrimPrefix(link, "https://www.youtube.com/watch?v=")
 	output := filepath.Join(dir, "YouTube "+id+".mp3")
 	raw := filepath.Join(dir, "source.audio")
-	if err := runYouTubeCommand(ctx, dir, downloader, "--ignore-config", "--no-playlist", "--no-progress", "--no-warnings", "--no-part", "--no-cache-dir", "--js-runtimes", "deno:"+deno, "--max-filesize", "250M", "-f", "bestaudio", "-o", raw, "--", link); err != nil {
+	args, err := youtubeDownloadArgs(deno, raw, link, browser)
+	if err != nil {
+		return "", err
+	}
+	if err := runYouTubeCommand(ctx, dir, downloader, args...); err != nil {
 		return "", err
 	}
 	if !fileExists(raw) {
@@ -214,10 +245,11 @@ func startYouTube() {
 	youtubeStatus = "Downloading audio and converting to MP3…"
 	status(youtubeStatus)
 	hwnd := app.hwnd
+	browser := youtubeBrowsers[youtubeBrowserIndex].name
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
-		path, err := convertYouTube(ctx, link, filepath.Join(root, "YouTube"), ffmpeg)
+		path, err := convertYouTube(ctx, link, filepath.Join(root, "YouTube"), ffmpeg, browser)
 		youtubeResults <- youtubeResult{path, err}
 		pPostMessageW.Call(hwnd, WM_APP+10, 0, 0)
 	}()
@@ -235,8 +267,16 @@ func finishYouTube() {
 	youtubeStatus = "MP3 ready. Send it to Lyre Converter when you’re ready."
 	if result.err != nil {
 		youtubeStatus = result.err.Error()
+		lower := strings.ToLower(youtubeStatus)
+		if strings.Contains(lower, "cookie database") || strings.Contains(lower, "decrypt") {
+			youtubeStatus = "Could not read the browser session. Close that browser or try signed-in Firefox."
+		}
 		if strings.Contains(youtubeStatus, "Sign in to confirm") {
-			youtubeStatus = "YouTube requires sign-in for this request. Try another link or import a local audio file."
+			if youtubeBrowserIndex == 0 {
+				youtubeStatus = "YouTube requires sign-in. Select your signed-in browser above and retry."
+			} else {
+				youtubeStatus = "YouTube still requires sign-in. Check the selected browser or try Firefox."
+			}
 		}
 	}
 	status(youtubeStatus)
@@ -256,7 +296,7 @@ func sendYouTubeToLyre() {
 }
 
 func paintYouTube(hdc uintptr, w int) {
-	rounded(hdc, 283, 280, w-315, 172, palette.panel, palette.border, 16)
+	rounded(hdc, 283, 280, w-315, 214, palette.panel, palette.border, 16)
 	textDraw(hdc, "YouTube video link", 304, 290, w-350, 25, palette.white, app.subFont, DT_LEFT)
 	label := "CONVERT TO MP3"
 	if youtubeBusy {
@@ -267,9 +307,11 @@ func paintYouTube(hdc uintptr, w int) {
 		button(hdc, "youtube-send", "SEND TO LYRE CONVERTER", 469, 360, 211, 35, 2)
 	}
 	button(hdc, "youtube-back", "BACK", w-115, 360, 65, 35, 0)
-	textDraw(hdc, youtubeStatus, 304, 406, w-354, 33, palette.muted, app.subFont, DT_LEFT)
+	button(hdc, "youtube-browser", "SIGN-IN: "+youtubeBrowsers[youtubeBrowserIndex].label, 304, 403, 191, 31, 0)
+	textDraw(hdc, "Uses the selected browser session for this download.", 505, 403, w-555, 31, palette.muted, app.subFont, DT_LEFT)
+	textDraw(hdc, youtubeStatus, 304, 443, w-354, 33, palette.muted, app.subFont, DT_LEFT)
 	if youtubeDecoder() == "" {
-		button(hdc, "lyre-setup", "SETUP AUDIO ENGINE", 304, 463, 202, 35, 0)
+		button(hdc, "lyre-setup", "SETUP AUDIO ENGINE", 304, 505, 202, 35, 0)
 	}
 }
 

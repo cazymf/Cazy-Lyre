@@ -1519,6 +1519,8 @@ func click(id string) {
 	case id == "lyre-youtube":
 		switchPage("youtube")
 		pSetFocus.Call(youtubeEdit)
+	case id == "youtube-browser":
+		cycleYouTubeBrowser()
 	case id == "youtube-convert":
 		startYouTube()
 	case id == "youtube-send":
