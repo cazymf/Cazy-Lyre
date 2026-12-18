@@ -895,6 +895,14 @@ func updateEditorVisibility() {
 			pShowWindow.Call(generator.edit, SW_HIDE)
 		}
 	}
+	if youtubeEdit != 0 {
+		if app.page == "youtube" {
+			pMoveWindow.Call(youtubeEdit, 304, 320, uintptr(maxInt(160, app.w-354)), 29, 1)
+			pShowWindow.Call(youtubeEdit, SW_SHOW)
+		} else {
+			pShowWindow.Call(youtubeEdit, SW_HIDE)
+		}
+	}
 	if app.songQuery != 0 {
 		if app.page == "songsearch" {
 			pShowWindow.Call(app.songQuery, SW_SHOW)
@@ -1000,6 +1008,9 @@ func paint(hwnd uintptr) {
 	if app.page == "songsearch" {
 		title = "Find Song Online."
 	}
+	if app.page == "youtube" {
+		title = "YouTube to MP3"
+	}
 	if app.page == "instrument" {
 		title = "Windsong Lyre Capture."
 	}
@@ -1020,6 +1031,9 @@ func paint(hwnd uintptr) {
 	}
 	textDraw(hdc, title, 282, 53, w-550, 47, palette.white, app.titleFont, DT_LEFT)
 	subtitle := "A dedicated home for every script in your setup."
+	if app.page == "youtube" {
+		subtitle = "Paste a video link and send the MP3 to Lyre Converter."
+	}
 	if app.page == "updates" {
 		subtitle = "Install verified releases without losing your songs or settings."
 	}
@@ -1098,6 +1112,8 @@ func paint(hwnd uintptr) {
 		paintLyreEdit(hdc, w, h)
 	} else if app.page == "songsearch" {
 		paintSongSearch(hdc, w, h)
+	} else if app.page == "youtube" {
+		paintYouTube(hdc, w)
 	} else if app.page == "tempo" {
 		paintTempo(hdc, w, h)
 	} else if app.page == "timeline" {
@@ -1500,6 +1516,15 @@ func click(id string) {
 		openInstrumentFolder()
 	case id == "lyre-import":
 		chooseLyreFile()
+	case id == "lyre-youtube":
+		switchPage("youtube")
+		pSetFocus.Call(youtubeEdit)
+	case id == "youtube-convert":
+		startYouTube()
+	case id == "youtube-send":
+		sendYouTubeToLyre()
+	case id == "youtube-back":
+		switchPage("lyre")
 	case id == "lyre-find":
 		showSongSearch()
 	case id == "song-search-go":
@@ -1730,6 +1755,7 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 		pSendMessageW.Call(app.aiFileName, WM_SETFONT, app.subFont, 1)
 		initGenerator(hwnd, editClass)
 		initLyreEdit(hwnd, editClass)
+		initYouTube(hwnd, editClass)
 		app.lyreSong, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(editClass)), 0,
 			WS_CHILD|ES_AUTOHSCROLL, 522, 484, 350, 30,
 			hwnd, ID_EDIT_LYRE_SONG, 0, 0)
@@ -1873,6 +1899,9 @@ func winProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (out uintptr)
 			return 0
 		}
 		// No Escape handler, no keyboard hooks.
+	case WM_APP + 10:
+		finishYouTube()
+		return 0
 	case WM_APP + 9:
 		select {
 		case missingLibraryFiles = <-libraryHealth:

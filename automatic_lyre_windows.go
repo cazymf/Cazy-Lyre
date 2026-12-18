@@ -204,7 +204,8 @@ func paintAutomaticLyre(hdc uintptr, w int) {
 	if app.lyreSelectedPath != "" {
 		name = filepath.Base(app.lyreSelectedPath)
 	}
-	textDraw(hdc, name, 476, 308, w-699, 33, palette.white, app.subFont, DT_LEFT)
+	button(hdc, "lyre-youtube", "YOUTUBE LINK", 472, 304, 146, 42, 0)
+	textDraw(hdc, name, 629, 308, maxInt(0, w-848), 33, palette.white, app.subFont, DT_LEFT)
 	modeWidth := (width - 56) / 3
 	for i, mode := range automaticModes[:3] {
 		style := 0
